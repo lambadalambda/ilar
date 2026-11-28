@@ -99,6 +99,8 @@ pub struct Seat {
     /// A model switch asked for while a turn was running: applied
     /// when the next turn takes the lock.
     pending_model: Mutex<Option<String>>,
+    /// Outer None means no change; inner None restores the parent model.
+    model_settings: Mutex<Option<Option<Vec<String>>>>,
     /// What happened since the last review.
     pub episode: Mutex<crate::review::Episode>,
     /// Bumped by every turn; a scheduled review runs only if no turn
@@ -138,6 +140,35 @@ pub struct Seat {
     /// Messages to this chat the channel would not take. The tool said
     /// "sent to …" when it queued them, so the next turn is told.
     failed_sends: Mutex<Vec<String>>,
+}
+
+/// Save queued settings after the work releases its session writer, but
+/// before the next turn takes the seat. This also runs on an early return.
+struct SeatTurn<'a> {
+    seat: &'a Seat,
+    lock: Option<tokio::sync::MutexGuard<'a, ()>>,
+    outbound: &'a mpsc::Sender<Outbound>,
+}
+
+impl Drop for SeatTurn<'_> {
+    fn drop(&mut self) {
+        let seat = self.seat;
+        let mut pending = seat.model_settings.lock().unwrap();
+        if let Some(models) = pending.take()
+            && let Err(error) = Driver::persist_subagent_models(seat, models)
+        {
+            log(&format!("{}: /subagent_models failed: {error:#}", seat.key));
+            let _ = self.outbound.try_send(Outbound {
+                channel: seat.channel.clone(),
+                chat_id: seat.chat_id.clone(),
+                text: crate::gateway::failed_reply("/subagent_models", &error),
+                media: vec![],
+                buttons: vec![],
+            });
+        }
+        // Release the seat before another command decides whether to queue.
+        drop(self.lock.take());
+    }
 }
 
 /// What a seat is doing right now.
@@ -336,6 +367,7 @@ impl Driver {
             background,
             private,
             pending_model: Mutex::new(None),
+            model_settings: Mutex::new(None),
             episode: Mutex::new(crate::review::Episode::default()),
             review_generation: std::sync::atomic::AtomicU64::new(0),
             runtime,
@@ -491,7 +523,7 @@ impl Driver {
         prompt: &str,
         images: &[ImageContent],
     ) -> std::result::Result<TurnReport, TurnError> {
-        let _turn = seat.turn.lock().await;
+        let _turn = self.hold_turn(seat, seat.turn.lock().await);
         // A turn queued behind the one `/new` cancelled — a subagent's
         // report, most often — belongs to the conversation that was
         // left behind: it does not run, and says nothing to the chat.
@@ -569,9 +601,10 @@ impl Driver {
         // Before the caller says anything: the line comes down first,
         // however the turn ended.
         self.wiring.status.end(claim).await;
-        let mut report = outcome?;
-        report.sent = seat.sent.load(std::sync::atomic::Ordering::Acquire) - sent_before;
-        Ok(report)
+        outcome.map(|mut report| {
+            report.sent = seat.sent.load(std::sync::atomic::Ordering::Acquire) - sent_before;
+            report
+        })
     }
 
     /// Hand a message to the turn running on the seat, the way typing
@@ -579,9 +612,6 @@ impl Driver {
     /// `false` when no turn is running, or it is just ending — then
     /// the message is a turn of its own.
     pub fn steer(&self, seat: &Seat, text: &str, images: &[ImageContent]) -> bool {
-        if seat.turn.try_lock().is_ok() {
-            return false;
-        }
         let sender = seat.steer.lock().unwrap().clone();
         let Some(sender) = sender else {
             return false;
@@ -605,7 +635,7 @@ impl Driver {
     /// Replace the seat's conversation with one handover summary, the
     /// way the context filling would. Waits for a running turn.
     pub async fn compact(&self, seat: &Seat) -> Result<ilar::compaction::ManualCompactionOutcome> {
-        let _turn = seat.turn.lock().await;
+        let _turn = self.hold_turn(seat, seat.turn.lock().await);
         let runtime = &seat.runtime;
         let tools = runtime.registry.definitions();
         let services = runtime.registry.running_services();
@@ -776,9 +806,10 @@ impl Driver {
     /// review's vehicle. `None` when a turn holds the seat or the seat
     /// has no conversation yet.
     pub async fn aside(&self, seat: &Seat, question: &str) -> Result<Option<String>> {
-        let Ok(_idle) = seat.turn.try_lock() else {
+        let Ok(turn_guard) = seat.turn.try_lock() else {
             return Ok(None);
         };
+        let _turn = self.hold_turn(seat, turn_guard);
         ilar::aside::ask(
             seat.runtime.resolver.as_ref(),
             &seat.runtime.store,
@@ -831,6 +862,8 @@ impl Driver {
     /// the answer never waits behind it.
     pub fn set_model(&self, seat: &Seat, model: &str) -> Result<ModelSwitch> {
         self.known_model(model)?;
+        // A policy change must not queue behind a synchronous model switch.
+        let _policy = seat.model_settings.lock().unwrap();
         match seat.turn.try_lock() {
             Ok(_idle) => {
                 self.persist_model(seat, model)?;
@@ -840,6 +873,58 @@ impl Driver {
                 *seat.pending_model.lock().unwrap() = Some(model.to_string());
                 Ok(ModelSwitch::Pending)
             }
+        }
+    }
+
+    pub fn subagent_models(&self, seat: &Seat) -> Result<Option<Vec<String>>> {
+        seat.runtime
+            .spawner
+            .allowed_models(&seat.runtime.session_id)
+    }
+
+    pub fn set_subagent_models(
+        &self,
+        seat: &Seat,
+        mut models: Option<Vec<String>>,
+    ) -> Result<ModelSwitch> {
+        if let Some(models) = &mut models {
+            models.sort_unstable();
+            models.dedup();
+            for model in models {
+                self.known_model(model)?;
+            }
+        }
+        let mut pending = seat.model_settings.lock().unwrap();
+        match seat.turn.try_lock() {
+            Ok(_idle) => {
+                Self::persist_subagent_models(seat, models)?;
+                *pending = None;
+                Ok(ModelSwitch::Applied)
+            }
+            Err(_) => {
+                *pending = Some(models);
+                Ok(ModelSwitch::Pending)
+            }
+        }
+    }
+
+    fn persist_subagent_models(seat: &Seat, models: Option<Vec<String>>) -> Result<()> {
+        ilar::runtime::persist_subagent_models(
+            &seat.runtime.store,
+            &seat.runtime.session_id,
+            models,
+        )
+    }
+
+    fn hold_turn<'a>(
+        &'a self,
+        seat: &'a Seat,
+        lock: tokio::sync::MutexGuard<'a, ()>,
+    ) -> SeatTurn<'a> {
+        SeatTurn {
+            seat,
+            lock: Some(lock),
+            outbound: &self.wiring.outbound,
         }
     }
 

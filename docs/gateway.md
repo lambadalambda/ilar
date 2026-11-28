@@ -225,6 +225,9 @@ A message that is a slash command is answered by the gateway itself:
 | `/model` | The current model, then the models this configuration can reach by provider. |
 | `/model <provider/model>` | Switch this chat. Recorded at once when the chat is idle, or as the running turn ends; the reply says which. The switch is the session's and outlives a restart; a session whose model is no longer configured cannot be resumed, and the chat starts over on the default. |
 | `/model <provider/model> --save`, `/model --save` | Also make it, or the chat's current model, the default for new chats: kept as `<home>/model`, above `gateway.model`. |
+| `/subagent_models` | Show the models subagents can use in this session. By default, they can use only their parent's model. |
+| `/subagent_models <provider/model> …` | Replace the allowed list for this session. Use `/model` to find model IDs. If you want the chat's own model to stay allowed, include it in the list. |
+| `/subagent_models --parent`, `/subagent_models --none` | Restore parent-model-only access, or allow no models. Changes made during a turn take effect after it ends. The policy survives a restart, but `/new` starts a session with the default policy. |
 | `/pending` | What the review staged, when approval is on. |
 | `/approve <id\|all>`, `/reject <id\|all>` | Decide on it. Bare, they list what is staged and ask which: on Telegram one tap sends the bare word. |
 | `/abort` (or `/stop`) | Cancel the turn running on this chat and the background tasks and jobs it started, which otherwise outlive the turn. The reply says what it stopped; messages that arrived meanwhile run as a turn of their own. |

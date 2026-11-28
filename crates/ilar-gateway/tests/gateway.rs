@@ -1251,6 +1251,126 @@ async fn slash_new_starts_a_fresh_session_and_slash_model_lists_and_switches() {
     gateway.cancel();
 }
 
+#[tokio::test]
+async fn subagent_models_are_saved_for_this_chat_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let quiet = GatewayConfig {
+        announce: false,
+        ..GatewayConfig::default()
+    };
+    let (gateway, fake) = gateway_with(dir.path(), vec![], quiet.clone());
+    fake.inject(
+        "/subagent_models zai/glm-4.5 zai/glm-4.7",
+        "chat-1",
+        "alice",
+    )
+    .await;
+    let sent = fake.wait_for_sent(1, WAIT).await;
+    assert_eq!(sent[0].text, "Subagent models: zai/glm-4.5, zai/glm-4.7.");
+
+    fake.inject("/subagent_models zai/glm-4.5 nope/none", "chat-1", "alice")
+        .await;
+    let sent = fake.wait_for_sent(2, WAIT).await;
+    assert!(sent[1].text.contains("No model nope/none"), "{sent:?}");
+    gateway.cancel();
+
+    let (gateway, fake) = gateway_with(dir.path(), vec![], quiet);
+    fake.inject("/subagent_models", "chat-1", "alice").await;
+    let sent = fake.wait_for_sent(1, WAIT).await;
+    assert!(
+        sent[0]
+            .text
+            .starts_with("Subagent models: zai/glm-4.5, zai/glm-4.7.")
+    );
+    fake.inject("/subagent_models", "chat-2", "alice").await;
+    let sent = fake.wait_for_sent(2, WAIT).await;
+    assert!(
+        sent[1]
+            .text
+            .starts_with("Subagent models: the parent model only.")
+    );
+    fake.inject("/subagent_models --none", "chat-1", "alice")
+        .await;
+    let sent = fake.wait_for_sent(3, WAIT).await;
+    assert_eq!(sent[2].text, "Subagent models: none.");
+    fake.inject("/subagent_models --parent", "chat-1", "alice")
+        .await;
+    let sent = fake.wait_for_sent(4, WAIT).await;
+    assert_eq!(sent[3].text, "Subagent models: the parent model only.");
+    gateway.cancel();
+}
+
+#[tokio::test]
+async fn subagent_models_change_after_the_running_turn() {
+    struct HeldProvider {
+        started: Arc<tokio::sync::Notify>,
+        finish: Arc<tokio::sync::Notify>,
+    }
+
+    impl ilar::provider::Provider for HeldProvider {
+        fn stream(
+            &self,
+            _: ilar::provider::Request,
+        ) -> anyhow::Result<ilar::provider::EventStream> {
+            let started = self.started.clone();
+            let finish = self.finish.clone();
+            use futures::StreamExt;
+            Ok(Box::pin(
+                futures::stream::once(async move {
+                    started.notify_one();
+                    finish.notified().await;
+                    futures::stream::iter(says("done"))
+                })
+                .flatten(),
+            ))
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let started = Arc::new(tokio::sync::Notify::new());
+    let finish = Arc::new(tokio::sync::Notify::new());
+    let resolver = Arc::new(FixedProviderResolver::new(Arc::new(HeldProvider {
+        started: started.clone(),
+        finish: finish.clone(),
+    })));
+    let fake = FakeChannel::new("fake");
+    let gateway = Gateway::new(
+        config(dir.path()),
+        GatewayConfig {
+            announce: false,
+            status: false,
+            ..GatewayConfig::default()
+        },
+        resolver,
+        vec![fake.clone()],
+    )
+    .unwrap();
+    tokio::spawn(gateway.clone().run());
+
+    fake.inject("hi", "chat-1", "alice").await;
+    tokio::time::timeout(WAIT, started.notified())
+        .await
+        .unwrap();
+    fake.inject("/subagent_models --none", "chat-1", "alice")
+        .await;
+    let sent = fake.wait_for_sent(1, WAIT).await;
+    assert!(sent[0].text.contains("when this turn ends"), "{sent:?}");
+    fake.inject("/subagent_models", "chat-1", "alice").await;
+    let sent = fake.wait_for_sent(2, WAIT).await;
+    assert!(
+        sent[1]
+            .text
+            .starts_with("Subagent models: the parent model only.")
+    );
+
+    finish.notify_one();
+    assert_eq!(fake.wait_for_sent(3, WAIT).await[2].text, "done");
+    fake.inject("/subagent_models", "chat-1", "alice").await;
+    let sent = fake.wait_for_sent(4, WAIT).await;
+    assert!(sent[3].text.starts_with("Subagent models: none."));
+    gateway.cancel();
+}
+
 /// The console reads the chat's session, and a restart does not lose
 /// it: the routes still name it. `/cost` used to say "No session open
 /// for this chat yet" after every `/restart` or deploy.

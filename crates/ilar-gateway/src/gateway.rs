@@ -1356,6 +1356,37 @@ impl Gateway {
                     failed_reply("/new", &error)
                 }
             },
+            Command::SubagentModels(action) => {
+                use commands::SubagentModels;
+                let show = matches!(action, SubagentModels::Show);
+                let reply = async {
+                    let seat = self
+                        .driver
+                        .seat(key, &message.channel, &message.chat_id, message.is_group)
+                        .await?;
+                    if let SubagentModels::Set(models) = action
+                        && self.driver.set_subagent_models(&seat, models)? == ModelSwitch::Pending
+                    {
+                        return Ok(
+                            "The subagent model list will change when this turn ends.".into()
+                        );
+                    }
+                    let models = self.driver.subagent_models(&seat)?;
+                    let description = match models.as_deref() {
+                        None => "the parent model only".into(),
+                        Some([]) => "none".into(),
+                        Some(models) => models.join(", "),
+                    };
+                    let mut reply = format!("Subagent models: {description}.");
+                    if show {
+                        reply.push('\n');
+                        reply.push_str(commands::SUBAGENT_MODELS_USAGE);
+                    }
+                    Ok(reply)
+                }
+                .await;
+                reply.unwrap_or_else(|error| failed_reply("/subagent_models", &error))
+            }
             Command::Model { model: None, save } => {
                 let current = match self
                     .driver

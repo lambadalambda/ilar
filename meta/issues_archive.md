@@ -1,5 +1,7 @@
 # Completed issues
 
+- [x] [Set subagent models from a gateway chat](issues/gateway-subagent-models.md)
+
 - [x] [Change model settings during a turn](issues/model-settings-after-the-turn.md)
 
 - [x] [Reasoning override for `ilar exec`](issues/exec-reasoning-option.md)

@@ -11,6 +11,8 @@ pub enum Command {
         model: Option<String>,
         save: bool,
     },
+    /// Show or replace this session's subagent model policy.
+    SubagentModels(SubagentModels),
     /// Cancel the turn running on this chat.
     Abort,
     /// Answer a tool's ask for a secret: once, this session, or always.
@@ -65,6 +67,12 @@ pub enum Command {
     Whoami,
     /// Drain and exit with the code the service unit restarts on.
     Restart,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SubagentModels {
+    Show,
+    Set(Option<Vec<String>>),
 }
 
 impl Command {
@@ -169,6 +177,19 @@ pub fn parse(text: &str) -> Option<Command> {
                 save: words.contains(&"--save"),
             }
         }
+        ("subagent_models", argument) => match argument {
+            None => Command::SubagentModels(SubagentModels::Show),
+            Some("--parent") => Command::SubagentModels(SubagentModels::Set(None)),
+            Some("--none") => Command::SubagentModels(SubagentModels::Set(Some(vec![]))),
+            Some(list) => {
+                let models: Vec<_> = list.split_whitespace().map(str::to_string).collect();
+                if models.iter().any(|model| model.starts_with('-')) {
+                    Command::Usage(SUBAGENT_MODELS_USAGE)
+                } else {
+                    Command::SubagentModels(SubagentModels::Set(Some(models)))
+                }
+            }
+        },
         ("abort" | "stop", _) => Command::Abort,
         ("grant", argument) => {
             let (argument, ask) = split_ask(argument.unwrap_or_default());
@@ -337,6 +358,8 @@ pub const PASSWORD_USAGE: &str = "/password <pw> — the sudo password goes afte
 pub const CRON_USAGE: &str =
     "/cron lists the jobs; /cron remove <id|name> takes one away. Adding is done by asking.";
 
+pub const SUBAGENT_MODELS_USAGE: &str = "/subagent_models <provider/model> … replaces the list; --parent restores the default; --none allows no models. /model lists the model IDs.";
+
 /// Every command a person can type, with a one-line description: what
 /// a channel with a command menu (Telegram's `setMyCommands`) shows
 /// when the person types `/`. One name per command — the aliases and
@@ -346,6 +369,10 @@ pub const MENU: &[(&str, &str)] = &[
     (
         "model",
         "list the models, or switch: /model <provider/model> [--save]",
+    ),
+    (
+        "subagent_models",
+        "show or set the allowed models for subagents",
     ),
     ("abort", "cancel the turn running now"),
     (
@@ -382,6 +409,7 @@ pub const MENU: &[(&str, &str)] = &[
 
 pub const HELP: &str = "/new — start a fresh chat (memory stays); a turn running here is cancelled\n\
 /model — list the models; /model <provider/model> switches; add --save to make it the default for new chats\n\
+/subagent_models — show the subagent model policy; pass model IDs, --parent, or --none to change it\n\
 /abort (or /stop) — cancel the turn running now and any background work; messages that were waiting run after it\n\
 /grant [session|always], /deny — answer a tool's ask for a stored secret or for root\n\
 /password <pw> — the sudo password, when sudo asks for one after a yes; the message is deleted afterwards\n\
@@ -700,7 +728,7 @@ mod tests {
     #[test]
     fn the_menu_and_the_help_agree() {
         let in_help: std::collections::BTreeSet<&str> = HELP
-            .split(|c: char| !c.is_ascii_alphanumeric() && c != '/')
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '/' && c != '_')
             .filter_map(|word| word.strip_prefix('/'))
             .filter(|name| !name.is_empty())
             .collect();
@@ -713,8 +741,11 @@ mod tests {
         assert_eq!(help_names, in_menu, "help {in_help:?} vs menu {in_menu:?}");
         for (name, description) in MENU {
             assert!(
-                name.chars().all(|c| c.is_ascii_lowercase()),
-                "{name}: Telegram wants lowercase"
+                name.len() <= 32
+                    && name
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'),
+                "{name}: invalid Telegram command name"
             );
             assert!(description.len() < 256, "{name}");
             let parsed = parse(&format!("/{name}")).expect("parses");

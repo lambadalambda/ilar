@@ -1,5 +1,11 @@
 # DEVLOG
 
+## Subagent models in gateway chats
+
+`/subagent_models` writes the same session policy as the TUI. The chat
+can submit a replacement list during a turn; the gateway writes it only
+when the turn releases the session writer.
+
 ## Model settings during a turn
 
 The picker keeps pending changes in the terminal session rather than
