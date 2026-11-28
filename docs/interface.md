@@ -184,9 +184,12 @@ go out with your next message.
 
 The palette (**Ctrl-P**) opens during a turn as well: the pending
 manager, help, the link picker, an export and the usage line all work
-there. Switching model or reasoning does not, and says so rather than
-doing nothing; the same goes for F2 and Ctrl-X mid-turn. A theme
-change (**F3**) is only paint, so it is never refused.
+there. Use **F2** or **Ctrl-X**, then **M**, to open the model picker
+while a turn runs. Model, thinking level, and subagent model permission
+changes are saved after the current turn, before the next queued prompt.
+In the picker, **Ctrl-A** toggles permission for the selected model and
+**Ctrl-R** resets permissions to the same-as-parent default. A theme
+change (**F3**) takes effect immediately.
 
 ## When the provider stumbles
 
@@ -327,7 +330,7 @@ the running step streaming, and whether a tool waits on a grant or a
 question. It can send what you would type (a new turn, a steer, or a
 queued message) with photos attached, answer a grant or a question,
 cancel the running turn, and switch the model and thinking level from
-its menu (between turns, as the picker allows). The phone scales a
+its menu (changes made during a turn take effect after it ends). The phone scales a
 photo to 1600 px before it sends it, and the session takes it only
 when the model has vision, as at the terminal. Images in the transcript
 are fetched one by one when shown. Two limits keep it from stepping on the terminal: a prompt waits

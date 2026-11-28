@@ -126,6 +126,8 @@ pub(crate) trait Runtime {
     /// Persist and adopt the pre-override model — the tail end of a
     /// command's one-turn override.
     fn revert_model(&mut self, app: &mut App, model: String, variant: Option<String>);
+    /// Save selections made while the session writer was busy.
+    fn apply_pending_model_settings(&mut self, app: &mut App);
     /// A subtask command spawns detached; only session setup runs
     /// before this returns.
     async fn start_subtask(&mut self, app: &mut App, request: crate::app::SubtaskRequest);
@@ -186,6 +188,14 @@ pub(crate) fn pass<R: Runtime>(
     let mut intents = carried;
     for completion in completions {
         intents.extend(complete(app, completion, runtime));
+    }
+    // After the join and any one-turn override revert, but before the
+    // queue, goal, or notification gate can start another turn.
+    if !app.busy
+        && (app.pending_model_selection.is_some() || app.pending_subagent_models.is_some())
+        && !runtime.observe(app).turn_running
+    {
+        runtime.apply_pending_model_settings(app);
     }
     settle(app, intents, runtime)
 }
@@ -774,6 +784,17 @@ mod tests {
             app.current_variant = variant;
         }
 
+        fn apply_pending_model_settings(&mut self, app: &mut App) {
+            if let Some((model, variant)) = app.pending_model_selection.take() {
+                self.log.push(format!("switch:{model}"));
+                app.current_model = model;
+                app.current_variant = variant;
+            }
+            if let Some(allowed) = app.pending_subagent_models.take() {
+                self.log.push(format!("policy:{allowed:?}"));
+            }
+        }
+
         async fn start_subtask(&mut self, _app: &mut App, request: crate::app::SubtaskRequest) {
             self.log.push(format!("subtask:{}", request.description));
         }
@@ -1078,6 +1099,43 @@ mod tests {
         );
         assert_eq!(app.current_model, "original/model");
         assert!(app.model_revert.is_none());
+    }
+
+    #[test]
+    fn queued_model_settings_wait_for_the_writer_and_precede_the_next_prompt() {
+        let mut app = App::new();
+        app.current_model = "override/model".into();
+        app.model_revert = Some(("original/model".into(), None));
+        app.pending_model_selection = Some(("new/model".into(), Some("high".into())));
+        app.pending_subagent_models = Some(None); // Reset, not a no-op.
+        app.queued_messages = vec!["follow-up".into()];
+        let mut runtime = FakeRuntime::new();
+        // TurnDone can clear busy before the writer-owning task joins.
+        runtime.turn_running = true;
+        pass(&mut app, Vec::new(), Vec::new(), &mut runtime).unwrap();
+        assert_eq!(app.current_model, "override/model");
+        assert!(!runtime.log.iter().any(|entry| entry.starts_with("policy:")));
+
+        runtime.turn_running = false;
+        runtime.log.clear();
+        pass(
+            &mut app,
+            vec![Completion::Root(Ok(TurnOutcome::Completed))],
+            Vec::new(),
+            &mut runtime,
+        )
+        .unwrap();
+        assert_eq!(
+            runtime.log,
+            [
+                "end_turn",
+                "revert:original/model",
+                "switch:new/model",
+                "policy:None",
+                "start_turn:follow-up"
+            ]
+        );
+        assert_eq!(app.current_variant.as_deref(), Some("high"));
     }
 
     /// An abort resumes nothing on the user's behalf: notifications

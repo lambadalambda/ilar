@@ -1343,14 +1343,50 @@ fn adopt_model_selection(
     );
     app.context_estimated = true;
     drop(session);
-    app.status = "ready".into();
-    app.clear_notice();
+    if let Some(picker) = app.model_picker.as_mut() {
+        picker.set_active_model(&model, variant.as_deref());
+    }
     let selection = variant
         .as_deref()
         .map(|variant| format!("{model}@{variant}"))
         .unwrap_or(model);
     app.push_transcript_line(Line_::System(format!("switched to {selection}")));
     Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn select_model(
+    app: &mut App,
+    resolver: &dyn ProviderResolver,
+    store: &SessionStore,
+    session_id: &str,
+    system_prompt: &str,
+    registry: &ToolRegistry,
+    model: String,
+    variant: Option<String>,
+    turn_running: bool,
+) -> Result<()> {
+    if app.busy || turn_running || app.pending_model_selection.is_some() {
+        let choice = variant
+            .as_ref()
+            .map_or_else(|| model.clone(), |level| format!("{model}@{level}"));
+        app.set_notice(
+            format!("{choice} will take effect after this turn"),
+            NoticeLevel::Info,
+        );
+        app.pending_model_selection = Some((model, variant));
+        return Ok(());
+    }
+    adopt_model_selection(
+        app,
+        resolver,
+        store,
+        session_id,
+        system_prompt,
+        registry,
+        model,
+        variant,
+    )
 }
 
 /// `ilar exec`: resolve the same runtime the TUI would, run one turn,
@@ -2886,6 +2922,9 @@ impl schedule::Runtime for LoopRuntime<'_> {
                     None => model.clone(),
                 };
                 app.current_variant = variant;
+                if let Some(picker) = app.model_picker.as_mut() {
+                    picker.set_active_model(&model, app.current_variant.as_deref());
+                }
                 app.set_model_context_limit(display_context_limit(self.resolver.as_ref(), &model));
                 app.push_transcript_line(Line_::System(format!("switched to {selection}")));
             }
@@ -2893,6 +2932,41 @@ impl schedule::Runtime for LoopRuntime<'_> {
                 format!("reverting the model to {model} failed: {error:#}"),
                 NoticeLevel::Error,
             ),
+        }
+    }
+
+    fn apply_pending_model_settings(&mut self, app: &mut App) {
+        if let Some((model, variant)) = app.pending_model_selection.take()
+            && let Err(error) = adopt_model_selection(
+                app,
+                self.resolver.as_ref(),
+                self.store,
+                self.session_id,
+                self.system_prompt,
+                self.registry,
+                model.clone(),
+                variant,
+            )
+        {
+            let message = format!("cannot switch to {model}: {error}");
+            app.push_transcript_line(Line_::System(message.clone()));
+            app.set_notice(message, NoticeLevel::Error);
+        }
+        if let Some(allowed) = app.pending_subagent_models.take() {
+            match ilar::runtime::persist_subagent_models(self.store, self.session_id, allowed) {
+                Ok(()) => app.push_transcript_line(Line_::System(
+                    "subagent model permissions updated".into(),
+                )),
+                Err(error) => {
+                    let message = format!("cannot save subagent models: {error}");
+                    if let Some(picker) = app.model_picker.as_mut() {
+                        picker.load_subagent_models(self.spawner.allowed_models(self.session_id));
+                        picker.error = Some(message.clone());
+                    }
+                    app.push_transcript_line(Line_::System(message.clone()));
+                    app.set_notice(message, NoticeLevel::Error);
+                }
+            }
         }
     }
 
@@ -3453,13 +3527,8 @@ fn answer_grant(
     deliver_answer(app, grant_reply, answer, line, "processing grant")
 }
 
-/// Why a model switch from the phone cannot happen now, if it cannot:
-/// the TUI picker's rules (between turns, a configured model, one of its
-/// levels).
+/// The phone may only choose a configured model and one of its levels.
 fn remote_model_refusal(app: &App, model: &str, variant: Option<&str>) -> Option<String> {
-    if app.busy {
-        return Some("a turn is running — switch models between turns".into());
-    }
     if !app.available_models.iter().any(|known| known == model) {
         return Some(format!("{model} is not a configured model"));
     }
@@ -3483,11 +3552,12 @@ fn switch_model_remotely(
     registry: &ToolRegistry,
     model: String,
     variant: Option<String>,
+    turn_running: bool,
 ) -> Option<String> {
     if let Some(refusal) = remote_model_refusal(app, &model, variant.as_deref()) {
         return Some(refusal);
     }
-    match adopt_model_selection(
+    match select_model(
         app,
         resolver,
         store,
@@ -3496,6 +3566,7 @@ fn switch_model_remotely(
         registry,
         model.clone(),
         variant,
+        turn_running,
     ) {
         Ok(()) => {
             // A picker open at the terminal would show the old choice.
@@ -4077,7 +4148,10 @@ async fn run_app(
         if let Some(picker) = app.model_picker.as_mut()
             && !picker.subagent_models_loaded
         {
-            picker.load_subagent_models(spawner.allowed_models(session_id));
+            picker.load_subagent_models(match &app.pending_subagent_models {
+                Some(allowed) => Ok(allowed.clone()),
+                None => spawner.allowed_models(session_id),
+            });
         }
         // A failed/cancelled resume may leave the persisted question pending.
         // Reopen it instead of stranding the session behind a rejected new turn.
@@ -4443,6 +4517,7 @@ async fn run_app(
                     registry,
                     model,
                     variant,
+                    state.turn_running,
                 ),
                 command => apply_remote_command(
                     app,
@@ -5585,18 +5660,27 @@ async fn run_app(
                                 } else {
                                     continue;
                                 };
-                                save_subagent_model_selection(picker, allowed, |models| {
-                                    ilar::runtime::persist_subagent_models(
-                                        store, session_id, models,
-                                    )
-                                });
+                                if app.busy || turn_handle.is_some() {
+                                    picker.load_subagent_models(Ok(allowed.clone()));
+                                    picker.error = None;
+                                    app.pending_subagent_models = Some(allowed);
+                                    app.set_notice(
+                                        "subagent model permissions queued until idle",
+                                        NoticeLevel::Info,
+                                    );
+                                } else {
+                                    save_subagent_model_selection(picker, allowed, |models| {
+                                        ilar::runtime::persist_subagent_models(
+                                            store, session_id, models,
+                                        )
+                                    });
+                                }
                                 continue;
                             }
                             match picker.handle_key(code, control) {
                                 PickerAction::Stay => {}
                                 PickerAction::Dismiss => {
                                     app.model_picker = None;
-                                    app.status = "ready".into();
                                     app.clear_transient_notice();
                                 }
                                 PickerAction::Choose(new_model) => {
@@ -5612,7 +5696,7 @@ async fn run_app(
                                         ));
                                         continue;
                                     }
-                                    match adopt_model_selection(
+                                    match select_model(
                                         app,
                                         resolver.as_ref(),
                                         store,
@@ -5621,6 +5705,7 @@ async fn run_app(
                                         registry,
                                         new_model.clone(),
                                         None,
+                                        turn_handle.is_some(),
                                     ) {
                                         Ok(()) => {
                                             app.model_picker = None;
@@ -5648,7 +5733,7 @@ async fn run_app(
                                     app.clear_transient_notice();
                                 }
                                 VariantPickerAction::Choose(variant) => {
-                                    match adopt_model_selection(
+                                    match select_model(
                                         app,
                                         resolver.as_ref(),
                                         store,
@@ -5657,6 +5742,7 @@ async fn run_app(
                                         registry,
                                         model.clone(),
                                         variant,
+                                        turn_handle.is_some(),
                                     ) {
                                         Ok(()) => app.variant_picker = None,
                                         Err(error) => {
@@ -5905,25 +5991,7 @@ async fn run_app(
                         continue;
                     }
                     if matches!(code, KeyCode::Char('m' | 'M')) {
-                        // The leader's one refusal, said by name — the
-                        // same rule the palette follows.
-                        if app.busy || model_choices.is_empty() {
-                            app.set_notice(
-                                if model_choices.is_empty() {
-                                    "no models to switch between — see docs/configuration.md"
-                                } else {
-                                    "a turn is running — switch models between turns"
-                                },
-                                NoticeLevel::Info,
-                            );
-                            continue;
-                        }
-                        app.clear_transient_notice();
-                        app.model_picker = Some(ModelPicker::new(
-                            model_choices.clone(),
-                            &app.current_model,
-                            app.current_variant.as_deref(),
-                        ));
+                        app.open_model_picker(model_choices.clone());
                         continue;
                     }
                     // Like F3: paint, so a running turn is no reason to
@@ -5936,9 +6004,6 @@ async fn run_app(
                     app.status = "ready".into();
                     app.clear_transient_notice();
                 }
-                // Armed mid-turn too: its T half is only paint, and its
-                // M half refuses above by name rather than under a dead
-                // prefix.
                 if matches!((code, control), (KeyCode::Char('x'), true)) {
                     app.model_key_pending = true;
                     app.set_notice("Ctrl-X: M models · T themes", NoticeLevel::Info);
@@ -5955,27 +6020,8 @@ async fn run_app(
                     // Ctrl-M is simply unreachable without keyboard
                     // enhancement (the terminal reports it as Enter);
                     // the arm stays for terminals that do report it.
-                    (KeyCode::Char('m'), true) | (KeyCode::F(2), false)
-                        if !app.busy && !model_choices.is_empty() =>
-                    {
-                        app.clear_transient_notice();
-                        app.model_picker = Some(ModelPicker::new(
-                            model_choices.clone(),
-                            &app.current_model,
-                            app.current_variant.as_deref(),
-                        ));
-                    }
-                    // Still answers: a documented shortcut that does
-                    // nothing at all reads as a broken keyboard.
                     (KeyCode::Char('m'), true) | (KeyCode::F(2), false) => {
-                        app.set_notice(
-                            if model_choices.is_empty() {
-                                "no models to switch between — see docs/configuration.md"
-                            } else {
-                                "a turn is running — F2 picks a model between turns"
-                            },
-                            NoticeLevel::Info,
-                        );
+                        app.open_model_picker(model_choices.clone());
                     }
                     // No busy guard: a theme is paint, and repainting
                     // mid-turn costs the turn nothing.
@@ -6288,7 +6334,7 @@ mod tests {
     }
 
     #[test]
-    fn a_phone_model_switch_waits_for_the_turn_and_names_only_known_choices() {
+    fn a_phone_model_switch_accepts_only_known_choices_even_mid_turn() {
         let model = ilar::model::catalog()
             .iter()
             .find(|model| !model.variants().is_empty())
@@ -6309,10 +6355,47 @@ mod tests {
         assert!(refusal(&app, "nowhere/unknown", &None).is_some());
         assert!(refusal(&app, &model.full_id(), &Some("no-such-level".into())).is_some());
         app.busy = true;
-        assert_eq!(
-            refusal(&app, &model.full_id(), &level).as_deref(),
-            Some("a turn is running — switch models between turns")
-        );
+        assert_eq!(refusal(&app, &model.full_id(), &level), None);
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().to_path_buf());
+        let session_id = new_id();
+        let initial = "zai/glm-4.7";
+        app.current_model = initial.into();
+        let writer = store
+            .create(SessionMeta {
+                session_id: session_id.clone(),
+                parent_id: None,
+                agent: "build".into(),
+                model: initial.into(),
+                workspace: None,
+                cwd: None,
+            })
+            .unwrap();
+        // An ended stream alone is not permission to write: the task
+        // may still hold the writer while it finishes.
+        app.busy = false;
+        let resolver = ilar::provider::MockProvider::default();
+        let registry = ToolRegistry::read_only();
+        for variant in [None, level.clone()] {
+            assert_eq!(
+                super::switch_model_remotely(
+                    &mut app,
+                    &resolver,
+                    &store,
+                    &session_id,
+                    "",
+                    &registry,
+                    model.full_id(),
+                    variant,
+                    true,
+                ),
+                None
+            );
+        }
+        assert_eq!(app.current_model, initial);
+        assert_eq!(writer.effective_model(), initial);
+        assert_eq!(app.pending_model_selection, Some((model.full_id(), level)));
     }
 
     #[test]

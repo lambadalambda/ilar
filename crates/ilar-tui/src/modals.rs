@@ -918,7 +918,7 @@ static HELP_SECTIONS: &[HelpSection] = &[
             binding!("Ctrl-P", "command palette (mid-turn too)"),
             binding!(
                 "Ctrl-M / F2",
-                "switch model (between turns)",
+                "pick a model (mid-turn too)",
                 portable = "F2"
             ),
             binding!("F3", "switch theme"),
@@ -2992,6 +2992,11 @@ impl ModelPicker {
             nav: ListNav { selected },
             error: None,
         }
+    }
+
+    pub(crate) fn set_active_model(&mut self, model: &str, variant: Option<&str>) {
+        self.active_model = model.into();
+        self.active_variant = variant.map(str::to_string);
     }
 
     pub(crate) fn load_subagent_models(&mut self, result: anyhow::Result<Option<Vec<String>>>) {

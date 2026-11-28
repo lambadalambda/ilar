@@ -667,6 +667,10 @@ pub(crate) struct App {
     pub(crate) pending_model_override: Option<(Option<String>, Option<String>)>,
     /// What to switch back to when the overridden turn ends.
     pub(crate) model_revert: Option<(String, Option<String>)>,
+    /// The user's selections waiting for the session writer. The inner
+    /// `None` for the policy is a reset to the same-as-parent default.
+    pub(crate) pending_model_selection: Option<(String, Option<String>)>,
+    pub(crate) pending_subagent_models: Option<Option<Vec<String>>>,
     /// A command that runs as a background subagent instead of a turn.
     pub(crate) pending_subtask: Option<SubtaskRequest>,
     /// Snapshot of spawner.running_background() for rendering.
@@ -924,6 +928,8 @@ impl App {
             available_models: Vec::new(),
             pending_model_override: None,
             model_revert: None,
+            pending_model_selection: None,
+            pending_subagent_models: None,
             pending_subtask: None,
             background_running: 0,
             deliveries_in_flight: 0,
@@ -1013,15 +1019,37 @@ impl App {
     /// legal while a turn runs — the pending manager, help, the link
     /// picker, an export, the usage line — and refusing to open it at
     /// all made those unreachable under a banner that says "Ctrl-P
-    /// commands". The handful that cannot run mid-turn refuse when
-    /// they are chosen, by name ([`palette_command_blocked`]). Another
-    /// overlay still owns the keyboard, so it keeps it.
+    /// commands". Another overlay still owns the keyboard, so it keeps it.
     pub(crate) fn open_command_palette(&mut self) {
         if !self.has_modal() {
             self.model_key_pending = false;
             self.clear_transient_notice();
             self.command_palette = Some(CommandPalette::new(palette_items()));
         }
+    }
+
+    pub(crate) fn open_model_picker(&mut self, models: Vec<&'static ilar::model::ModelInfo>) {
+        if models.is_empty() {
+            self.set_notice(
+                "no models to switch between — see docs/configuration.md",
+                NoticeLevel::Info,
+            );
+            return;
+        }
+        self.clear_transient_notice();
+        let (model, variant) = self.next_model_selection();
+        self.model_picker = Some(ModelPicker::new(models, model, variant));
+    }
+
+    /// The model that a reasoning-only change should modify.
+    pub(crate) fn next_model_selection(&self) -> (&str, Option<&str>) {
+        self.pending_model_selection
+            .as_ref()
+            .or(self.model_revert.as_ref())
+            .map_or(
+                (self.current_model.as_str(), self.current_variant.as_deref()),
+                |(model, variant)| (model.as_str(), variant.as_deref()),
+            )
     }
 
     /// The overlay that owns the keyboard, in one precedence order.
@@ -3275,20 +3303,6 @@ pub(crate) fn apply_context_picker_action(app: &mut App, action: ContextPickerAc
     }
 }
 
-/// Why a palette command cannot run while a turn is in flight, if it
-/// cannot. Only the two that would change the model under a running
-/// request: everything else either does nothing to the turn (help,
-/// usage, an export, the link picker, the pending manager) or already
-/// waits for it (a compaction, a rewind, a switch, which refuse in
-/// their own words). Pure, so the list is testable without a turn.
-pub(crate) fn palette_command_blocked(command: PaletteCommand) -> Option<&'static str> {
-    match command {
-        PaletteCommand::Model => Some("a turn is running — switch models between turns (F2)"),
-        PaletteCommand::Reasoning => Some("a turn is running — switch reasoning between turns"),
-        _ => None,
-    }
-}
-
 /// What an export carries: the whole conversation, not the window on
 /// screen.
 ///
@@ -3333,32 +3347,15 @@ pub(crate) fn activate_palette_command(
     model_choices: Vec<&'static ilar::model::ModelInfo>,
 ) {
     app.command_palette = None;
-    if app.busy
-        && let Some(reason) = palette_command_blocked(command)
-    {
-        app.set_notice(reason, NoticeLevel::Info);
-        return;
-    }
     match command {
-        PaletteCommand::Model if !model_choices.is_empty() => {
-            app.model_picker = Some(ModelPicker::new(
-                model_choices,
-                &app.current_model,
-                app.current_variant.as_deref(),
-            ));
-        }
-        PaletteCommand::Model => {}
+        PaletteCommand::Model => app.open_model_picker(model_choices),
         PaletteCommand::Reasoning => {
-            if let Some(model) = ilar::model::find(&app.current_model)
+            let (active_model, active_variant) = app.next_model_selection();
+            if let Some(model) = ilar::model::find(active_model)
                 && !model.variants().is_empty()
             {
-                app.variant_picker = Some(VariantPicker::new(
-                    model,
-                    &app.current_model,
-                    app.current_variant.as_deref(),
-                ));
+                app.variant_picker = Some(VariantPicker::new(model, active_model, active_variant));
             } else {
-                app.status = "current model has no reasoning variants".into();
                 app.set_notice(
                     "current model has no reasoning variants",
                     NoticeLevel::Warning,
@@ -7306,7 +7303,7 @@ mod tests {
     }
 
     #[test]
-    fn the_palette_opens_under_no_overlay_and_refuses_per_command_mid_turn() {
+    fn the_palette_opens_under_no_overlay_and_can_pick_models_mid_turn() {
         assert!(is_command_palette_shortcut(&Event::Key(KeyEvent::new(
             KeyCode::Char('p'),
             KeyModifiers::CONTROL,
@@ -7330,17 +7327,14 @@ mod tests {
         app.help_visible = false;
         app.open_command_palette();
         assert!(app.command_palette.is_some(), "the palette opens mid-turn");
-        // The two that would change the model under a running request
-        // refuse by name instead of silently doing nothing.
         activate_palette_command(
             &mut app,
             PaletteCommand::Model,
             ilar::model::catalog().iter().collect(),
         );
-        assert!(app.model_picker.is_none());
-        assert_eq!(
-            app.notice_text(),
-            palette_command_blocked(PaletteCommand::Model)
+        assert!(
+            app.model_picker.take().is_some(),
+            "the model picker opens mid-turn"
         );
         // Everything else runs: the pending manager is exactly what a
         // running turn is for.
@@ -10551,7 +10545,6 @@ mod tests {
         let mut app = App::new();
         activate_palette_command(&mut app, PaletteCommand::Memory, Vec::new());
         assert_eq!(app.memory_menu_requested.as_deref(), Some(""));
-        assert_eq!(palette_command_blocked(PaletteCommand::Memory), None);
         assert!(
             crate::modals::PALETTE_COMMANDS
                 .iter()

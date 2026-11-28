@@ -1,5 +1,12 @@
 # DEVLOG
 
+## Model settings during a turn
+
+The picker keeps pending changes in the terminal session rather than
+writing through the running turn's session lease. The scheduler saves
+them after the join and any one-turn model override revert, before it
+can start queued work.
+
 ## ilar.app
 
 The domain is at Porkbun, and DNS is set through its API: the apex on

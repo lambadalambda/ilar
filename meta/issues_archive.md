@@ -1,5 +1,7 @@
 # Completed issues
 
+- [x] [Change model settings during a turn](issues/model-settings-after-the-turn.md)
+
 - [x] [Reasoning override for `ilar exec`](issues/exec-reasoning-option.md)
 
 - [x] [An Anthropic-wire provider](issues/an-anthropic-wire-provider.md)
