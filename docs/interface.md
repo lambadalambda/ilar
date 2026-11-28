@@ -330,9 +330,11 @@ the running step streaming, and whether a tool waits on a grant or a
 question. It can send what you would type (a new turn, a steer, or a
 queued message) with photos attached, answer a grant or a question,
 cancel the running turn, and switch the model and thinking level from
-its menu (changes made during a turn take effect after it ends). The phone scales a
-photo to 1600 px before it sends it, and the session takes it only
-when the model has vision, as at the terminal. Images in the transcript
+its menu (changes made during a turn take effect after it ends). The
+phone scales a photo to 1600 px before it sends it. A queued prompt
+with photos stays in the queue if the model cannot view images when
+the prompt is due to send. Switch to a model with vision, then use
+**Ctrl-Q** to bring the prompt back for sending. Images in the transcript
 are fetched one by one when shown. Two limits keep it from stepping on the terminal: a prompt waits
 until the terminal has no draft, attachment or menu open, and the
 commands that only the terminal can show (`/sessions`, `/rewind`,

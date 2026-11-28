@@ -915,7 +915,20 @@ fn apply_intent(
             None
         }
         Intent::SendQueued => {
-            let next = (!app.queued_messages.is_empty()).then(|| app.queued_messages.remove(0))?;
+            let next = app.queued_messages.first()?;
+            if let Some(refusal) = next
+                .images
+                .iter()
+                .find_map(|image| crate::app::image_refusal(&app.current_model, image))
+            {
+                let message = format!(
+                    "message stays queued: {refusal} — switch models or review it with Ctrl-Q"
+                );
+                app.set_notice(&message, NoticeLevel::Warning);
+                app.push_transcript_line(Line_::System(message));
+                return None;
+            }
+            let next = app.queued_messages.remove(0);
             // Back onto the prompt's attachments, ahead of anything
             // attached since: `StartTurn` takes whatever is pending,
             // which is the one path images reach a turn by, and a
@@ -3605,12 +3618,6 @@ fn apply_remote_command(
                     data: image.data,
                 })
                 .collect();
-            if let Some(refusal) = images
-                .iter()
-                .find_map(|image| crate::app::image_refusal(&app.current_model, image))
-            {
-                return Some(refusal);
-            }
             // A turn this pass already decided to start is running as far
             // as the next prompt is concerned: two starts in one pass
             // would orphan the first turn. So the second one queues.
@@ -3626,6 +3633,20 @@ fn apply_remote_command(
                 ..*state
             };
             let decided = decide::remote_submit(&state, app.busy || starting, text);
+            // A queued photo may go to a different model. Check size
+            // now, but leave the vision check to SendQueued.
+            let queued = decided
+                .iter()
+                .any(|intent| matches!(intent, Intent::Queue(_)));
+            if let Some(refusal) = images.iter().find_map(|image| {
+                if queued {
+                    crate::app::image_size_refusal(image)
+                } else {
+                    crate::app::image_refusal(&app.current_model, image)
+                }
+            }) {
+                return Some(refusal);
+            }
             let told = decided.iter().find_map(|intent| match intent {
                 Intent::Notice(text, NoticeLevel::Warning | NoticeLevel::Error) => {
                     Some(text.clone())
@@ -6479,6 +6500,47 @@ mod tests {
     }
 
     #[test]
+    fn a_queued_phone_photo_uses_the_model_at_send_time() {
+        let vision = ilar::model::catalog()
+            .iter()
+            .map(|model| model.full_id())
+            .find(|id| ilar::model::supports_vision(id))
+            .unwrap();
+        let blind = "nowhere/blind";
+        for (running, next) in [(blind, vision.as_str()), (vision.as_str(), blind)] {
+            let (mut app, mut slots) = (App::new(), Slots::default());
+            app.current_model = running.into();
+            app.busy = true;
+            let told = remote(
+                &mut app,
+                &mut slots,
+                ilar_remote::wire::FromDevice::Prompt {
+                    text: "describe this".into(),
+                    images: vec![ilar_remote::wire::Image {
+                        media_type: "image/png".into(),
+                        data: "AAAA".into(),
+                    }],
+                },
+            );
+            assert_eq!(told.as_deref(), Some("queued until the current turn ends"));
+            app.current_model = next.into();
+            app.busy = false;
+            match apply_intent(&mut app, Intent::SendQueued, None) {
+                Some(TurnRequest::New(text, images)) if next == vision => {
+                    assert_eq!(text, "describe this");
+                    assert_eq!(images[0].data, "AAAA");
+                    assert!(app.queued_messages.is_empty());
+                }
+                None if next == blind => {
+                    assert_eq!(app.queued_messages[0].images[0].data, "AAAA");
+                    assert!(app.notice_text().unwrap().contains("cannot view images"));
+                }
+                _ => panic!("unexpected result for {running} → {next}"),
+            }
+        }
+    }
+
+    #[test]
     fn a_phone_grant_reaches_the_waiting_tool_and_a_stale_one_does_not() {
         use ilar_remote::wire::{FromDevice, GrantAnswer};
         let answer = |secret: &str| FromDevice::Grant {
@@ -7013,6 +7075,7 @@ mod tests {
         for text in ["", " \t\n"] {
             for (busy, steerable) in [(false, false), (true, true), (true, false)] {
                 let mut app = App::new();
+                app.current_model = "openai/gpt-5.2".into();
                 app.input = InputBuffer::from(text);
                 app.pending_images = vec![image.clone()];
                 app.busy = busy;

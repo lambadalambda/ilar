@@ -446,6 +446,10 @@ pub(crate) fn image_refusal(model: &str, image: &ilar::session::ImageContent) ->
     if !ilar::model::supports_vision(model) {
         return Some(format!("{model} cannot view images"));
     }
+    image_size_refusal(image)
+}
+
+pub(crate) fn image_size_refusal(image: &ilar::session::ImageContent) -> Option<String> {
     let bytes = image.byte_len();
     (bytes > MAX_IMAGE_BYTES).then(|| {
         format!(

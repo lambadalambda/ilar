@@ -12,4 +12,4 @@ The terminal model picker is unavailable during a turn. Let the user select a mo
 
 ## Notes
 
-- Follow-up: a queued phone photo can be checked against a different model from the one that eventually sends it. Check photo support when the queued prompt starts.
+- Queued phone photos are checked against the model active when the queue drains. If that model cannot view images, the prompt and photos stay in the queue.
