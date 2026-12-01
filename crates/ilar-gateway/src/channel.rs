@@ -32,6 +32,11 @@ pub trait Channel: Send + Sync {
         ""
     }
 
+    /// An optional account-wide profile tool for a private chat seat.
+    fn profile_tool(self: Arc<Self>) -> Option<Arc<dyn ilar::tools::Tool>> {
+        None
+    }
+
     /// Run until cancelled, publishing everything received.
     fn run<'a>(
         &'a self,

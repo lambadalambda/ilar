@@ -140,7 +140,7 @@ background_tool_timeout_ms = 600000
 # [gateway]
 # home = "/srv/ilar-gateway"              # default <state dir>/gateway; ~ is not expanded
 # model = "zai/glm-4.7"                   # what a fresh chat starts on
-# tools.safe_mode = false                 # true: no bash, write, edit, service, image_gen, sudo
+# tools.safe_mode = false                 # true: no bash, write, edit, service, image_gen, sudo, deltachat_profile
 # tools.deny = []                         # tools no chat may use
 # heartbeat.every_secs = 0                # 0 is off
 # review.approval = false                 # true: memory writes wait for /approve
@@ -161,3 +161,4 @@ background_tool_timeout_ms = 600000
 # # password = "…"
 # display_name = "ilar"
 # allow_from = ["you@example.org"]
+# allow_profile_updates = true          # let the agent edit the shared profile from private chats

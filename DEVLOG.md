@@ -1,5 +1,12 @@
 # DEVLOG
 
+## Delta Chat account profiles
+
+Profile edits are an opt-in private chat tool. A Delta Chat account has one
+profile for all chats, so open bots, groups, and scheduled turns do not get
+it. The tool uses Delta Chat's `displayname`, `selfstatus`, and `selfavatar`
+settings. The existing `display_name` config remains a startup override.
+
 ## Subagent models in gateway chats
 
 `/subagent_models` writes the same session policy as the TUI. The chat

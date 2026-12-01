@@ -5,6 +5,7 @@
 //! ships as a binary. This adapter spawns that binary and makes the
 //! calls itself.
 
+mod profile;
 pub mod rpc;
 
 use std::path::PathBuf;
@@ -22,6 +23,8 @@ use crate::channel::{Channel, ChannelFuture};
 use crate::driver::log;
 use rpc::Rpc;
 
+pub(crate) const PROFILE_TOOL_NAME: &str = "deltachat_profile";
+
 /// `[channels.deltachat]`.
 #[derive(Debug, Clone, Deserialize, Default, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -36,6 +39,9 @@ pub struct DeltaChatConfig {
     pub addr: Option<String>,
     pub password: Option<String>,
     pub display_name: Option<String>,
+    /// Let allowlisted private chats use the account profile tool.
+    #[serde(default)]
+    pub allow_profile_updates: bool,
     /// Addresses allowed to talk. Empty refuses to start unless
     /// `allow_anyone` says so.
     #[serde(default)]
@@ -308,6 +314,12 @@ impl Channel for DeltaChat {
          before them instead of as a caption; a .xdc file (a zip holding index.html and \
          manifest.toml with a name = \"…\" line, no external resources) is delivered as a \
          webxdc app the person opens inside the chat"
+    }
+
+    fn profile_tool(self: Arc<Self>) -> Option<Arc<dyn ilar::tools::Tool>> {
+        // An open bot must never let strangers change its shared identity.
+        (self.config.allow_profile_updates && !self.config.allow_from.is_empty())
+            .then(|| Arc::new(profile::ProfileTool(self)) as Arc<dyn ilar::tools::Tool>)
     }
 
     fn run<'a>(
@@ -798,6 +810,70 @@ mod tests {
             .await
             .expect_err("an empty allow_from must not start");
         assert!(error.to_string().contains("allow_from"), "{error:#}");
+    }
+
+    #[tokio::test]
+    async fn the_profile_tool_updates_only_the_requested_fields() {
+        use ilar::tools::ToolContext;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (_events, events_rx) = mpsc::channel(1);
+        let (rpc, calls) = fake_server(true, vec![], vec![], events_rx);
+        let channel = DeltaChat::over(
+            DeltaChatConfig {
+                allow_profile_updates: true,
+                allow_from: vec!["owner@example.org".into()],
+                accounts_dir: Some(dir.path().into()),
+                ..Default::default()
+            },
+            rpc,
+        );
+        let rpc = channel.connect().unwrap();
+        let account = channel.setup(&rpc).await.unwrap();
+        channel.account.store(account, Ordering::Release);
+        calls.lock().unwrap().clear();
+        let tool = channel.profile_tool().unwrap();
+        let ctx = || ToolContext::root(dir.path().to_path_buf());
+        let png = ilar::image::encode_png(1, 1, &[0, 0, 0, 255]).unwrap();
+        std::fs::write(dir.path().join("picture.png"), png).unwrap();
+
+        let result = tool.run(json!({"bio": "I mind the gateway", "display_name": "Alice", "avatar": "picture.png"}), ctx()).await;
+        assert!(!result.is_error, "{result:?}");
+        let result = tool.run(json!({"avatar": ""}), ctx()).await;
+        assert!(!result.is_error, "{result:?}");
+        let result = tool
+            .run(
+                json!({"avatar": "../outside.png", "bio": "not applied"}),
+                ctx(),
+            )
+            .await;
+        assert!(result.is_error);
+
+        let recorded = calls.lock().unwrap();
+        assert_eq!(recorded.len(), 4, "{recorded:?}");
+        assert_eq!(recorded[0].0, "set_config");
+        let staged = recorded[0].1[2].as_str().unwrap();
+        assert!(staged.ends_with("/avatar.png"));
+        assert!(!std::path::Path::new(staged).exists());
+        assert_eq!(recorded[0].1, json!([account, "selfavatar", staged]));
+        assert_eq!(
+            recorded[1],
+            (
+                "set_config".into(),
+                json!([account, "displayname", "Alice"])
+            )
+        );
+        assert_eq!(
+            recorded[2],
+            (
+                "set_config".into(),
+                json!([account, "selfstatus", "I mind the gateway"])
+            )
+        );
+        assert_eq!(
+            recorded[3],
+            ("set_config".into(), json!([account, "selfavatar", null]))
+        );
     }
 
     #[tokio::test]

@@ -1,5 +1,7 @@
 # Completed issues
 
+- [x] [Let gateway agents update their Delta Chat profile](issues/deltachat-profile-tool.md)
+
 - [x] [Set subagent models from a gateway chat](issues/gateway-subagent-models.md)
 
 - [x] [Change model settings during a turn](issues/model-settings-after-the-turn.md)

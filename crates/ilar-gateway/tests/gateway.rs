@@ -2279,6 +2279,49 @@ async fn the_preview_shows_the_whole_request_a_chat_would_get() {
 }
 
 #[tokio::test]
+async fn delta_chat_profile_tool_requires_opt_in_private_chat_and_tool_policy() {
+    use ilar_gateway::deltachat::{DeltaChat, DeltaChatConfig};
+
+    let dir = tempfile::tempdir().unwrap();
+    for (opt_in, allowed, denied, visible) in [
+        (true, true, false, true),
+        (false, true, false, false),
+        (true, false, false, false),
+        (true, true, true, false),
+    ] {
+        let cfg = config(dir.path());
+        let mut settings = GatewayConfig::default();
+        if denied {
+            settings.tools.deny.push("deltachat_profile".into());
+        }
+        let channel = DeltaChat::new(
+            DeltaChatConfig {
+                allow_profile_updates: opt_in,
+                allow_from: allowed
+                    .then(|| "owner@example.org".into())
+                    .into_iter()
+                    .collect(),
+                allow_anyone: !allowed,
+                ..Default::default()
+            },
+            &settings.home(&cfg),
+        );
+        let resolver = Arc::new(FixedProviderResolver::new(Arc::new(MockProvider::new(
+            vec![],
+        ))));
+        let gateway = Gateway::new(cfg, settings, resolver, vec![channel]).unwrap();
+        let has_tool = |private| {
+            gateway
+                .preview(private)
+                .unwrap()
+                .contains("\n--- deltachat_profile\n")
+        };
+        assert_eq!(has_tool(true), visible);
+        assert!(!has_tool(false));
+    }
+}
+
+#[tokio::test]
 async fn the_weekly_review_is_a_job_the_gateway_owns_and_speaks_to_the_last_chat() {
     let dir = tempfile::tempdir().unwrap();
     let settings = GatewayConfig {

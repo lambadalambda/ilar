@@ -191,6 +191,7 @@ struct Home<'a> {
     key: &'a str,
     channel: &'a str,
     chat_id: &'a str,
+    private_chat: bool,
 }
 
 /// The channels a driver talks through, and what it knows about the
@@ -199,8 +200,8 @@ pub struct Wiring {
     pub follow_ups: mpsc::Sender<FollowUp>,
     /// Where the message tool sends; the gateway dispatches to channels.
     pub outbound: mpsc::Sender<Outbound>,
-    /// Each channel's delivery constraints, for the tool's description.
-    pub constraints: HashMap<String, String>,
+    /// The channel adapters, for delivery constraints and optional seat tools.
+    pub channels: HashMap<String, Arc<dyn crate::channel::Channel>>,
     pub cron: Arc<CronStore>,
     pub memory: Arc<MemoryStore>,
     pub skills: Arc<crate::skills::SkillLibrary>,
@@ -341,6 +342,7 @@ impl Driver {
                 key,
                 channel,
                 chat_id,
+                private_chat: private && !background,
             },
         )?;
         let cancel = self.cancel.child_token();
@@ -445,7 +447,9 @@ impl Driver {
             key,
             channel,
             chat_id,
+            private_chat,
         } = home;
+        let adapter = self.wiring.channels.get(channel);
         let (tool, sent) = MessageTool::new(crate::message::Sending {
             outbound: self.wiring.outbound.clone(),
             channel: channel.to_string(),
@@ -453,16 +457,19 @@ impl Driver {
             key: key.to_string(),
             routes: self.routes.clone(),
             workspace: self.gateway.workspace(&self.config),
-            constraints: self
-                .wiring
-                .constraints
-                .get(channel)
-                .cloned()
-                .unwrap_or_default(),
+            constraints: adapter
+                .map_or("", |adapter| adapter.constraints())
+                .to_string(),
             status: self.wiring.status.clone(),
             elsewhere: self.wiring.elsewhere.clone(),
         });
         registry.add(tool)?;
+        if private_chat
+            && let Some(tool) = adapter.cloned().and_then(|adapter| adapter.profile_tool())
+            && self.gateway.tools.admits(tool.name())
+        {
+            registry.add(tool)?;
+        }
         // The memory tools are not added here: they come in with the
         // core's registry, under the plan's `memory`, and a room's seat
         // has none (see `plan`).
@@ -508,6 +515,7 @@ impl Driver {
                 key: &crate::bus::session_key(channel, chat_id),
                 channel,
                 chat_id,
+                private_chat: private,
             },
         )?;
         Ok(preview)
@@ -522,6 +530,7 @@ impl Driver {
         seat: &Seat,
         prompt: &str,
         images: &[ImageContent],
+        from_private_contact: bool,
     ) -> std::result::Result<TurnReport, TurnError> {
         let _turn = self.hold_turn(seat, seat.turn.lock().await);
         // A turn queued behind the one `/new` cancelled — a subagent's
@@ -586,8 +595,19 @@ impl Driver {
             .store(false, std::sync::atomic::Ordering::Release);
         *seat.turn_cancel.lock().unwrap() = Some(cancel.clone());
         *seat.turn_started.lock().unwrap() = Some(std::time::Instant::now());
+        let registry = &seat.runtime.registry;
+        let without_profile = (!from_private_contact && self.has_profile_tool(seat)).then(|| {
+            let allowed = registry
+                .tool_names()
+                .into_iter()
+                .filter(|name| *name != crate::deltachat::PROFILE_TOOL_NAME)
+                .map(str::to_string)
+                .collect::<Vec<_>>();
+            registry.clone().restricted_to(&allowed)
+        });
         let outcome = turn(
             &seat.runtime,
+            without_profile.as_ref().unwrap_or(registry),
             prompt,
             images,
             cancel,
@@ -605,6 +625,14 @@ impl Driver {
             report.sent = seat.sent.load(std::sync::atomic::Ordering::Acquire) - sent_before;
             report
         })
+    }
+
+    /// A script must not steer a turn that can edit the Delta Chat profile.
+    pub fn has_profile_tool(&self, seat: &Seat) -> bool {
+        seat.runtime
+            .registry
+            .get(crate::deltachat::PROFILE_TOOL_NAME)
+            .is_some()
     }
 
     /// Hand a message to the turn running on the seat, the way typing
@@ -1167,8 +1195,9 @@ fn with_sent_elsewhere(sent: Vec<String>, prompt: &str) -> String {
 
 /// Run one turn and keep its text. The events are the loop's own; this
 /// driver reads the answer and lets the rest go by.
-pub async fn turn(
+async fn turn(
     runtime: &SessionRuntime,
+    registry: &ilar::tools::ToolRegistry,
     prompt: &str,
     images: &[ImageContent],
     cancel: CancellationToken,
@@ -1178,7 +1207,7 @@ pub async fn turn(
     let (events, mut rx) = loop_event_channel(LOOP_EVENT_CAPACITY);
     let turn = ilar::agent::run_turn(
         runtime.resolver.as_ref(),
-        &runtime.registry,
+        registry,
         &runtime.store,
         &runtime.session_id,
         prompt,

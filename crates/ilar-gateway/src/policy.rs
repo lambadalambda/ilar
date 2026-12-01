@@ -10,7 +10,15 @@ use serde::Deserialize;
 
 /// Tools that change the machine or reach out from it. Safe mode is
 /// this list, denied.
-pub const UNSAFE_TOOLS: &[&str] = &["bash", "write", "edit", "service", "image_gen", "sudo"];
+pub const UNSAFE_TOOLS: &[&str] = &[
+    "bash",
+    "write",
+    "edit",
+    "service",
+    "image_gen",
+    "sudo",
+    "deltachat_profile",
+];
 
 #[derive(Debug, Clone, Deserialize, Default, PartialEq)]
 #[serde(deny_unknown_fields)]

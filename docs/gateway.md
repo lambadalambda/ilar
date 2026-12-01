@@ -58,7 +58,7 @@ declares them is warned about and ignored.
 | `gateway.notify_interval_secs` | `60` | One inbox message per source per interval. |
 | `gateway.tools.allow` | all | Only these tools. |
 | `gateway.tools.deny` | `[]` | Never these. |
-| `gateway.tools.safe_mode` | `false` | Also deny `bash`, `write`, `edit`, `service`, `image_gen`, `sudo`. |
+| `gateway.tools.safe_mode` | `false` | Also deny `bash`, `write`, `edit`, `service`, `image_gen`, `sudo`, `deltachat_profile`. |
 | `gateway.heartbeat.every_secs` | `0` (off) | A periodic turn on each listed chat. |
 | `gateway.heartbeat.prompt` | a short "anything to say?" | What the heartbeat turn is asked. |
 | `gateway.heartbeat.chats` | `[]` | Session keys to beat on, e.g. `deltachat:12`. |
@@ -148,10 +148,24 @@ over stdio; no bridge, no Python at run time.
 | `accounts_dir` | `<home>/deltachat` | Where the account lives. |
 | `setup_qr` | — | A `DCACCOUNT:` QR for a fresh chatmail identity (e.g. `DCACCOUNT:https://nine.testrun.org/new`). |
 | `addr`, `password` | — | An existing address instead of the QR. |
-| `display_name` | — | The name contacts see. |
+| `display_name` | — | The display name to set whenever the adapter starts. |
+| `allow_profile_updates` | `false` | Give the agent the `deltachat_profile` tool in private chats with contacts in `allow_from`. |
 | `allow_from` | `[]` | Addresses allowed to talk. A stranger gets no turn and no reply. |
 | `allow_anyone` | `false` | Talk to whoever writes. Without it an empty `allow_from` refuses to start. |
 | `ack_reaction` | — | An emoji to react with on receipt. |
+
+To let the agent edit its profile, set `allow_profile_updates = true`
+with a nonempty `allow_from`, then restart the gateway. From a private
+Delta Chat conversation, ask the agent to change its display name, bio,
+or avatar. For an avatar, give the agent the path to a PNG or JPEG in
+the gateway workspace. You can also ask it to remove the avatar or clear
+the bio. Any field you omit stays as it is.
+
+The profile belongs to the account, so a change affects all its chats.
+Groups, script notifications, and scheduled turns cannot use the tool.
+If you set `display_name`
+in `ilar.toml`, that name takes effect again on restart. Omit it to keep
+the name the agent sets.
 
 A `.xdc` attachment — a zip with an `index.html` and a `manifest.toml`
 — is sent as a webxdc app, which opens inside the chat; the model is

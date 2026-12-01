@@ -347,15 +347,6 @@ impl Gateway {
         let (outbound_tx, outbound_rx) = mpsc::channel(256);
         let cancel = CancellationToken::new();
         let rate = RateLimit::new(Duration::from_secs(gateway.notify_interval_secs));
-        let constraints = channels
-            .iter()
-            .map(|channel| {
-                (
-                    channel.name().to_string(),
-                    channel.constraints().to_string(),
-                )
-            })
-            .collect();
         let channels: HashMap<String, Arc<dyn Channel>> = channels
             .into_iter()
             .map(|channel| (channel.name().to_string(), channel))
@@ -373,7 +364,7 @@ impl Gateway {
             Wiring {
                 follow_ups: follow_tx,
                 outbound: outbound_tx.clone(),
-                constraints,
+                channels: channels.clone(),
                 cron: cron.clone(),
                 memory: memory.clone(),
                 skills: skills.clone(),
@@ -680,7 +671,11 @@ impl Gateway {
         let prompt = format!("{spoken}{notes}");
         // A turn already running here reads the message at its next
         // step, as the TUI's steering does; its reply covers both.
-        if self.driver.steer(&seat, &prompt, &images) {
+        let from_private_contact = !message.is_group && !inbox::is_script(&message.sender_id);
+        // A script gets its own turn, without the private chat's profile tool.
+        if (from_private_contact || !self.driver.has_profile_tool(&seat))
+            && self.driver.steer(&seat, &prompt, &images)
+        {
             log(&format!(
                 "{key}: steer from {} ({} chars)",
                 message.sender_id,
@@ -703,7 +698,8 @@ impl Gateway {
             message.text.len(),
             message.media.len()
         ));
-        self.turn_for(&seat, &prompt, &images).await;
+        self.turn_for(&seat, &prompt, &images, from_private_contact)
+            .await;
         self.run_leftovers(&seat).await;
     }
 
@@ -742,7 +738,8 @@ impl Gateway {
             leftover.len()
         ));
         let folded = fold_steers(leftover);
-        self.turn_for(seat, &folded.text, &folded.images).await;
+        self.turn_for(seat, &folded.text, &folded.images, false)
+            .await;
         let dropped = self.driver.take_undelivered(seat);
         if !dropped.is_empty() {
             let folded = fold_steers(dropped);
@@ -766,9 +763,13 @@ impl Gateway {
         seat: &Arc<crate::driver::Seat>,
         prompt: &str,
         images: &[ImageContent],
+        from_private_contact: bool,
     ) {
         let key = &seat.key;
-        let outcome = self.driver.run(seat, prompt, images).await;
+        let outcome = self
+            .driver
+            .run(seat, prompt, images, from_private_contact)
+            .await;
         match outcome {
             Ok(report) if report.outcome == ilar::agent::TurnOutcome::Aborted => {
                 log(&format!("{key}: turn aborted"));
@@ -1479,7 +1480,7 @@ impl Gateway {
             log(&format!("{key}: follow-up for a chat with no seat"));
             return;
         };
-        let outcome = self.driver.run(&seat, &follow_up.prompt, &[]).await;
+        let outcome = self.driver.run(&seat, &follow_up.prompt, &[], false).await;
         // A message may have steered this turn too; whatever it never
         // read must not wait for the next one.
         let seat_for_leftovers = seat.clone();
@@ -1639,7 +1640,7 @@ impl Gateway {
             }
         };
         log(&format!("{key}: scheduled turn for {target}"));
-        match self.driver.run(&seat, &prompt, &[]).await {
+        match self.driver.run(&seat, &prompt, &[], false).await {
             Ok(report) => {
                 self.keep_handovers(&seat, &report);
                 if report.sent == 0 {
