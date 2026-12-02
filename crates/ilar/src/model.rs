@@ -496,11 +496,6 @@ static PRICING: &[(&str, &str, ModelPricing)] = &[
     ),
     (
         "opencode-go",
-        "step-5-preview",
-        pricing!(1.0, 2.7, Some(0.1), None),
-    ),
-    (
-        "opencode-go",
         "muse-spark-1.3-contributor",
         pricing!(0.1, 0.2, Some(0.002), None),
     ),
@@ -594,11 +589,7 @@ static PRICING: &[(&str, &str, ModelPricing)] = &[
         "iceman-contributor-free",
         pricing!(0.0, 0.0, Some(0.0), None),
     ),
-    (
-        "opencode-go",
-        "hungerg-free",
-        pricing!(0.0, 0.0, Some(0.0), None),
-    ),
+    ("opencode-go", "step-5", pricing!(1.0, 2.7, Some(0.1), None)),
 ];
 
 /// Models billed by subscription (coding plan) rather than per token.
@@ -1311,12 +1302,11 @@ static CATALOG: &[ModelInfo] = &[
         131_072,
         OpenCodeChat
     ),
-    // HungerG (2026-11-24): an unnamed stealth model, free for a limited
-    // time. models.dev lists reasoning with no effort options, so no ladder.
+    // Step 5 has reasoning on the chat wire but no effort options.
     model!(
         "opencode-go",
-        "hungerg-free",
-        "HungerG Free",
+        "step-5",
+        "Step 5",
         1_000_000,
         65_536,
         OpenCodeChat
@@ -2119,16 +2109,6 @@ static CATALOG: &[ModelInfo] = &[
     .reasoning(EFFORT_LOW_TO_MAX),
     model!(
         "opencode-go",
-        "step-5-preview",
-        "Step 5 Preview",
-        1_000_000,
-        65_536,
-        OpenCodeChat
-    )
-    .vision()
-    .reasoning(EFFORT_LOW_TO_HIGH),
-    model!(
-        "opencode-go",
         "muse-spark-1.3-contributor",
         "Muse Spark 1.3 Contributor",
         1_048_576,
@@ -2788,8 +2768,8 @@ mod tests {
                 &[],
             ),
             (
-                "opencode-go/hungerg-free",
-                "HungerG Free",
+                "opencode-go/step-5",
+                "Step 5",
                 1_000_000,
                 934_464,
                 65_536,
@@ -2798,6 +2778,13 @@ mod tests {
                 &[],
             ),
         ];
+        for id in [
+            "opencode-go/hungerg-free",
+            "opencode-go/step-5-preview",
+            "opencode-go/step-5-preview-free",
+        ] {
+            assert!(find(id).is_none(), "{id} is retired");
+        }
         assert_eq!(rows.len(), 13);
         for &(id, name, context, input, output, vision, wire, efforts) in rows {
             let row = find(id).unwrap_or_else(|| panic!("{id} is cataloged"));
@@ -3013,10 +3000,6 @@ mod tests {
                 pricing!(0.0, 0.0, Some(0.0), None),
             ),
             (
-                "opencode-go/step-5-preview",
-                pricing!(1.0, 2.7, Some(0.1), None),
-            ),
-            (
                 "opencode-go/muse-spark-1.3-contributor",
                 pricing!(0.1, 0.2, Some(0.002), None),
             ),
@@ -3086,10 +3069,7 @@ mod tests {
                 "opencode-go/iceman-contributor-free",
                 pricing!(0.0, 0.0, Some(0.0), None),
             ),
-            (
-                "opencode-go/hungerg-free",
-                pricing!(0.0, 0.0, Some(0.0), None),
-            ),
+            ("opencode-go/step-5", pricing!(1.0, 2.7, Some(0.1), None)),
         ];
         for (id, expected) in rows {
             let actual = pricing_for(id).unwrap_or_else(|| panic!("{id} is priced"));
@@ -3139,15 +3119,13 @@ mod tests {
         assert!(find("opencode-go/minimax-m2.7").is_none());
     }
 
-    /// 2026-10-20: three new Go rows on the wire that answered them,
-    /// and the deprecated free rows gone. Later additions have separate tests.
+    /// The October free Go rows that still answer on the chat wire.
     #[test]
     fn the_october_20_opencode_changes() {
         use ModelAccess::OpenCodeChat as Chat;
         for (id, vision, rungs) in [
             ("opencode-go/beam-free", false, 5),
             ("opencode-go/minimax-m3.1-flash-free", true, 5),
-            ("opencode-go/step-5-preview", true, 3),
         ] {
             let model = find(id).unwrap_or_else(|| panic!("{id} is cataloged"));
             assert_eq!(model.access, Chat, "{id}");

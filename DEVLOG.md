@@ -116,6 +116,15 @@ fragment is 390 characters, which gives a dense QR code; a compact
 ticket (id + relay URL, binary) or an id-only ticket resolved through
 pkarr would shrink it.
 
+## Step 5 on OpenCode Go
+
+OpenCode Go lists `step-5` and no longer lists HungerG Free or Step 5
+Preview. Its model list specifies Chat Completions, image input, and
+`reasoning_content` without effort choices. Step 5 has a 1M-token context
+window and a 65,536-token output limit. Go lists $1 input, $0.10 cached
+input, and $2.70 output per million tokens. The live request returned
+HTTP 403, so the chat wire could not be tested against Go.
+
 ## HungerG on OpenCode Go
 
 Added `opencode-go/hungerg-free`, the unnamed stealth model that OpenCode
