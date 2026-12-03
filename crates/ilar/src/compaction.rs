@@ -511,9 +511,10 @@ async fn attempt_once(
             next = stream.next() => next,
         };
         let Some(event) = next else {
-            return Err(SideFailure::Fatal(anyhow::anyhow!(
-                "stream ended before completion"
-            )));
+            // A dropped connection, which a step retries too.
+            return Err(SideFailure::Transient(
+                "stream ended before completion".into(),
+            ));
         };
         match event {
             ProviderEvent::TextDelta(t) => {
@@ -625,7 +626,9 @@ async fn flush_memory(
             messages: messages.clone(),
             ..base.clone()
         };
-        let response = match respond_once(provider, request, cancel).await {
+        // One attempt, no retries: the flush is a courtesy, and waiting
+        // out a rate limit here only delays the summary that matters.
+        let response = match attempt_once(provider, request, cancel).await {
             Ok(Some(response)) => response,
             _ => break,
         };

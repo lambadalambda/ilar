@@ -485,11 +485,17 @@ async fn oversize_transcript_triggers_compaction() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn compaction_rejects_partial_summary_at_eof() {
     let (store, session_id) = temp_session();
     seed_compactable_history(&store, &session_id);
-    let provider = MockProvider::new(vec![vec![ProviderEvent::TextDelta("partial".into())]]);
+    // A dropped stream is asked for again, like a step's; one that
+    // keeps dropping is never taken for a summary.
+    let provider = MockProvider::new(
+        (0..4)
+            .map(|_| vec![ProviderEvent::TextDelta("partial".into())])
+            .collect(),
+    );
     let (tx, _) = loop_event_channel(LOOP_EVENT_CAPACITY);
 
     let error = run_turn(
@@ -1055,6 +1061,8 @@ async fn a_rate_limited_summary_is_asked_for_again() {
             retry_after: None,
         }],
         vec![ProviderEvent::RetryableError("HTTP 503".into())],
+        // A connection that drops mid-answer.
+        vec![ProviderEvent::TextDelta("handover: half".into())],
         text_turn("handover: survived the rate limit"),
     ]);
     let cancel = tokio_util::sync::CancellationToken::new();
@@ -1074,9 +1082,9 @@ async fn a_rate_limited_summary_is_asked_for_again() {
     assert!(matches!(
         outcome,
         ManualCompactionOutcome::Compacted { ref summary, .. }
-            if summary.contains("survived the rate limit")
+            if summary.contains("survived the rate limit") && !summary.contains("half")
     ));
-    assert_eq!(provider.requests().len(), 3);
+    assert_eq!(provider.requests().len(), 4);
 }
 
 #[tokio::test(start_paused = true)]
