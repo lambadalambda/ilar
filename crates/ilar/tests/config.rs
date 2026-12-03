@@ -1358,10 +1358,7 @@ fn max_context_lowers_the_compaction_limit_and_never_raises_it() {
     assert!(window > 64_000);
 
     assert_eq!(limit_with("[compaction]\nmax_context = 64000\n"), 64_000);
-    assert_eq!(
-        limit_with("[compaction]\nmax_context = 50000000\n"),
-        window
-    );
+    assert_eq!(limit_with("[compaction]\nmax_context = 50000000\n"), window);
 }
 
 #[test]
