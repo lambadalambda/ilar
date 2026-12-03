@@ -29,6 +29,16 @@ before changing anything.
 - A table in DEVLOG.md: score, compactions, tokens and cost per arm,
   with the number of runs.
 
+## Outcome (2026-12-03)
+
+`compaction.max_context` and the rig are in. The baseline is at the
+ceiling on both tasks (audit 112/112 down to a 20K window, build 87–90
+of 90 down to 32K), so the candidate arms were not built; numbers are
+in DEVLOG.md. Open: the compaction request does not retry a 429, and
+the 256 KiB `read` cap stayed untested because the model did not read
+whole files. A weaker model is the next thing to try if this is taken
+further.
+
 ## Notes
 
 - Stop-hold needs coding tasks with hidden tests; a second experiment

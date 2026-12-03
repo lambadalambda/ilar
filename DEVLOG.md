@@ -1,5 +1,43 @@
 # DEVLOG
 
+## Context pressure, measured (2026-12-03)
+
+["Agent Harnesses Need Their eBPF"](https://ut-infraai.github.io/2026/12/01/agent-harnesses-need-their-ebpf/)
+reports that Claude Code under a small window dies of compaction
+thrashing, and that a cap on tool output, a growth rule between
+compactions and a held first stop fix most of it. We measured ilar
+before building any of that. Rig: `experiments/context-pressure/`, one
+podman container per run on tenco, `opencode-go/deepseek-v4.1-flash`,
+window forced with the new `compaction.max_context`.
+
+| Task | Window | Runs | Scores | Compactions per run |
+|---|---|---|---|---|
+| audit: 16 log dossiers of 150 KB, 112 fields | 64K | 4 | 112 ×4 | 1 |
+| | 32K | 4 | 112 ×4 | 3–4 |
+| | 20K | 4 | 112, 112, 112, 100 | 4–11 |
+| build: tallyd, 34-route API from an 869-line spec, 90 hidden tests | 64K | 4 | 90, 90, 90, 89 | 3–5 |
+| | 32K | 3 | 90, 90, 87 | 13–25 |
+
+No request went over its window in any run. 24 runs cost about $1.64
+at list price.
+
+- The baseline is at the ceiling, so the three candidate rules were not
+  built: there is nothing for them to improve on these tasks. A build
+  that went through 25 compactions at 32K still passed 87 of 90.
+- Why ilar does not thrash here: the model searches and scripts rather
+  than reading whole files, bash output is cut at 30 KiB with a spill
+  file, and a compaction leaves one summary and no reattached files, so
+  the window is nearly empty afterwards. The summaries carried the task
+  rules almost verbatim.
+- `read` can still admit 256 KiB. One 20K run read a whole 153 KB
+  dossier; the model rarely chose to, so this stayed untested.
+- Found on the way: the compaction request does not retry a 429
+  (`summarize_once`), while a normal step does. Eight parallel runs hit
+  the Go rate limit and four turns died with "compaction call failed".
+  Not fixed here.
+- One model, small samples. A weaker model, or one that reads files
+  whole, may behave like the paper's baseline.
+
 ## Delta Chat account profiles
 
 Profile edits are an opt-in private chat tool. A Delta Chat account has one
