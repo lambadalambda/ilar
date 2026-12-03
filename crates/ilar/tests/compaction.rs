@@ -1043,6 +1043,73 @@ async fn turn_boundary_compaction_keeps_the_checkpoint_with_its_message() {
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_rate_limited_summary_is_asked_for_again() {
+    let (store, session_id) = temp_session();
+    seed_compactable_history(&store, &session_id);
+    // Seen on OpenCode Go under parallel load: one 429 on the summary
+    // request ended the whole turn, while a normal step waits it out.
+    let provider = MockProvider::new(vec![
+        vec![ProviderEvent::RateLimited {
+            message: "HTTP 429 Too Many Requests".into(),
+            retry_after: None,
+        }],
+        vec![ProviderEvent::RetryableError("HTTP 503".into())],
+        text_turn("handover: survived the rate limit"),
+    ]);
+    let cancel = tokio_util::sync::CancellationToken::new();
+
+    let outcome = compact_session(
+        &provider,
+        &store,
+        &session_id,
+        Some("system"),
+        &[],
+        &[],
+        &cancel,
+    )
+    .await
+    .unwrap();
+
+    assert!(matches!(
+        outcome,
+        ManualCompactionOutcome::Compacted { ref summary, .. }
+            if summary.contains("survived the rate limit")
+    ));
+    assert_eq!(provider.requests().len(), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_summary_that_stays_rate_limited_fails_and_says_how_often_it_tried() {
+    let (store, session_id) = temp_session();
+    seed_compactable_history(&store, &session_id);
+    let limited = || {
+        vec![ProviderEvent::RateLimited {
+            message: "HTTP 429 Too Many Requests".into(),
+            retry_after: None,
+        }]
+    };
+    let provider = MockProvider::new((0..20).map(|_| limited()).collect());
+    let cancel = tokio_util::sync::CancellationToken::new();
+
+    let error = compact_session(
+        &provider,
+        &store,
+        &session_id,
+        Some("system"),
+        &[],
+        &[],
+        &cancel,
+    )
+    .await
+    .expect_err("the retry budget is finite");
+
+    let message = format!("{error:#}");
+    assert!(message.contains("HTTP 429"), "{message}");
+    assert!(message.contains("after 6 retries"), "{message}");
+    assert_eq!(provider.requests().len(), 7);
+}
+
 #[tokio::test]
 async fn an_apology_is_reported_not_repaired() {
     let (store, session_id) = temp_session();

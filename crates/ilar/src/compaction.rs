@@ -435,14 +435,74 @@ struct SideResponse {
     stop: Option<StopReason>,
 }
 
+/// Why one attempt at a side request produced no response.
+enum SideFailure {
+    Fatal(anyhow::Error),
+    Transient(String),
+    RateLimited(String, Option<std::time::Duration>),
+}
+
 /// A side request's response, or `None` when cancelled. Errors are the
 /// provider's; judging what came back is the caller's job.
+///
+/// A rate limit or a transient failure is waited out on the same two
+/// budgets a step has. Nothing of a side response is kept until it is
+/// whole, so asking again loses nothing — while giving up loses the
+/// turn, at the moment the session is fullest.
 async fn respond_once(
     provider: &dyn Provider,
     request: Request,
     cancel: &CancellationToken,
 ) -> Result<Option<SideResponse>> {
-    let mut stream = provider.stream(request)?;
+    let budget = crate::agent::LoopConfig::default();
+    let (mut transient, mut limited) = (0, 0);
+    loop {
+        let delay = match attempt_once(provider, request.clone(), cancel).await {
+            Ok(response) => return Ok(response),
+            Err(SideFailure::Fatal(error)) => return Err(error),
+            Err(SideFailure::RateLimited(_, retry_after))
+                if limited < budget.max_rate_limit_retries =>
+            {
+                let backoff = crate::agent::backoff_delay(
+                    budget.rate_limit_retry_base_delay,
+                    budget.rate_limit_retry_max_delay,
+                    limited,
+                );
+                limited += 1;
+                retry_after.map_or(backoff, |after| after.max(backoff))
+            }
+            Err(SideFailure::Transient(_)) if transient < budget.max_provider_retries => {
+                transient += 1;
+                crate::agent::backoff_delay(
+                    budget.provider_retry_base_delay,
+                    budget.provider_retry_max_delay,
+                    transient - 1,
+                )
+            }
+            Err(SideFailure::Transient(message) | SideFailure::RateLimited(message, _)) => {
+                anyhow::bail!(
+                    "{}",
+                    crate::agent::spent_retries_message(
+                        format!("call failed: {message}"),
+                        transient + limited
+                    )
+                )
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Ok(None),
+            _ = tokio::time::sleep(delay) => {}
+        }
+    }
+}
+
+async fn attempt_once(
+    provider: &dyn Provider,
+    request: Request,
+    cancel: &CancellationToken,
+) -> std::result::Result<Option<SideResponse>, SideFailure> {
+    let mut stream = provider.stream(request).map_err(SideFailure::Fatal)?;
     let mut response = SideResponse::default();
     loop {
         let next = tokio::select! {
@@ -451,7 +511,9 @@ async fn respond_once(
             next = stream.next() => next,
         };
         let Some(event) = next else {
-            anyhow::bail!("stream ended before completion");
+            return Err(SideFailure::Fatal(anyhow::anyhow!(
+                "stream ended before completion"
+            )));
         };
         match event {
             ProviderEvent::TextDelta(t) => {
@@ -480,9 +542,14 @@ async fn respond_once(
                 response.stop = Some(stop_reason);
                 return Ok(Some(response));
             }
-            ProviderEvent::Error(e)
-            | ProviderEvent::RetryableError(e)
-            | ProviderEvent::RateLimited { message: e, .. } => anyhow::bail!("call failed: {e}"),
+            ProviderEvent::Error(e) => {
+                return Err(SideFailure::Fatal(anyhow::anyhow!("call failed: {e}")));
+            }
+            ProviderEvent::RetryableError(e) => return Err(SideFailure::Transient(e)),
+            ProviderEvent::RateLimited {
+                message,
+                retry_after,
+            } => return Err(SideFailure::RateLimited(message, retry_after)),
             _ => {}
         }
     }

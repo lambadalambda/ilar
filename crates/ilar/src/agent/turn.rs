@@ -310,7 +310,7 @@ pub struct LoopConfig {
 
 /// `base` doubled `retries` times, capped — the exponential backoff both
 /// retry budgets use.
-fn backoff_delay(
+pub(crate) fn backoff_delay(
     base: std::time::Duration,
     cap: std::time::Duration,
     retries: usize,
@@ -324,7 +324,7 @@ fn backoff_delay(
 /// A failure that ends a turn, saying how many attempts it took. Bare
 /// when nothing was retried: "gave up after 0 retries" would read as a
 /// retry budget of zero rather than a failure nobody could retry.
-fn spent_retries_message(message: String, attempts: usize) -> String {
+pub(crate) fn spent_retries_message(message: String, attempts: usize) -> String {
     match attempts {
         0 => message,
         1 => format!("{message} (gave up after 1 retry)"),

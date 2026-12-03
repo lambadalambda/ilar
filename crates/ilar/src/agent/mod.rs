@@ -7,6 +7,7 @@ pub use event::{
     LOOP_EVENT_CAPACITY, LoopEvent, LoopEventReceiver, LoopEventSender, ToolArguments,
     loop_event_channel,
 };
+pub(crate) use turn::{backoff_delay, spent_retries_message};
 pub use turn::{
     LoopConfig, Steer, SteerReceiver, SteerSender, SteerSignal, TurnNeverStarted, TurnOutcome,
     redact_command, redact_tool_result, resume_pending_question, resume_turn, run_turn,
