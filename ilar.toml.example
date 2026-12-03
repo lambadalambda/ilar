@@ -112,6 +112,8 @@ theme = "carbon"
 [compaction]
 # Summarize when transcript exceeds this fraction of context window.
 threshold = 0.85
+# Measure against this many tokens when the model's window is larger.
+# max_context = 200000
 
 # Compact an idle session once, just before its last request leaves the
 # provider's prompt cache, so the cold re-read that follows a long pause

@@ -198,6 +198,10 @@ fn default_max_output_tokens() -> u64 {
 pub struct CompactionConfig {
     #[serde(default = "default_threshold")]
     pub threshold: f64,
+    /// Compact against this many tokens when the model's window is
+    /// larger: a 1M window is a budget nobody has to spend in full.
+    #[serde(default)]
+    pub max_context: Option<u64>,
 }
 
 /// `[cache_compact]`: compact an idle session once, just before its
@@ -265,6 +269,7 @@ impl Default for CompactionConfig {
     fn default() -> Self {
         Self {
             threshold: default_threshold(),
+            max_context: None,
         }
     }
 }
@@ -339,6 +344,7 @@ struct AgentLayer {
 #[serde(deny_unknown_fields)]
 struct CompactionLayer {
     threshold: Option<f64>,
+    max_context: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -1011,8 +1017,10 @@ impl Config {
             compaction: CompactionConfig {
                 threshold: merged
                     .compaction
+                    .as_ref()
                     .and_then(|config| config.threshold)
                     .unwrap_or_else(default_threshold),
+                max_context: merged.compaction.as_ref().and_then(|c| c.max_context),
             },
             cache_compact: {
                 let defaults = CacheCompactConfig::default();
@@ -1330,6 +1338,7 @@ impl crate::provider::ProviderResolver for Config {
             .zip(self.input_limit(model))
             .map(|(compaction, input)| compaction.min(input))
             .or_else(|| fallback_context_limit(model, PROVIDERS))
+            .map(|limit| limit.min(self.compaction.max_context.unwrap_or(u64::MAX)))
     }
 }
 
@@ -1683,6 +1692,7 @@ fn merge_file(
                 .get_or_insert_with(CompactionLayer::default),
             compaction,
             threshold,
+            max_context,
         );
     }
     if let Some(cache_compact) = parsed.cache_compact {
@@ -1817,6 +1827,11 @@ fn validate_file(config: &FileConfig, origin: &Path) -> anyhow::Result<()> {
             origin.display()
         );
     }
+    anyhow::ensure!(
+        config.compaction.as_ref().and_then(|c| c.max_context) != Some(0),
+        "{}: compaction.max_context must be at least 1",
+        origin.display()
+    );
     if let Some(subagents) = &config.subagents {
         anyhow::ensure!(
             subagents.max_concurrent != Some(0),

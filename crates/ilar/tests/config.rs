@@ -1346,6 +1346,25 @@ fn project_agents_override_user_agents_and_accept_crlf() {
 }
 
 #[test]
+fn max_context_lowers_the_compaction_limit_and_never_raises_it() {
+    let model = "opencode-go/deepseek-v4.1-flash";
+    let limit_with = |compaction: &str| {
+        let (_guard, dir) = tempdir();
+        write(&dir.join("ilar.toml"), compaction);
+        let config = Loader::no_env().config_dir(dir).resolve().unwrap();
+        config.compaction_limit(model).unwrap()
+    };
+    let window = limit_with("");
+    assert!(window > 64_000);
+
+    assert_eq!(limit_with("[compaction]\nmax_context = 64000\n"), 64_000);
+    assert_eq!(
+        limit_with("[compaction]\nmax_context = 50000000\n"),
+        window
+    );
+}
+
+#[test]
 fn semantic_ranges_and_provider_modes_are_validated() {
     // The wording is what a user sees when their config is wrong, so it
     // is pinned here rather than merely "an error happened".
@@ -1354,6 +1373,11 @@ fn semantic_ranges_and_provider_modes_are_validated() {
             "threshold",
             "[compaction]\nthreshold = 1.0\n",
             "compaction.threshold must be finite and between 0 and 1",
+        ),
+        (
+            "max_context",
+            "[compaction]\nmax_context = 0\n",
+            "compaction.max_context must be at least 1",
         ),
         (
             "concurrency",

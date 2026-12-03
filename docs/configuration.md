@@ -311,6 +311,7 @@ work. See [experiments and limits](../experiments/sandbox/README.md).
 | `agent.sudo` | `false` | Install the `sudo` tool: one command as root after the person has read it and said yes. See [Secrets](secrets.md#sudo). |
 | `agent.max_output_tokens` | `32768` | Most tokens one response may produce, sent as the wire's cap (`max_tokens` or `max_output_tokens`); `0` sends none. A response cut at the cap says so in its text. One tool call's arguments are cut at 1 MiB regardless. |
 | `compaction.threshold` | `0.85` | Context fraction at which history is handed over; must be between 0 and 1. |
+| `compaction.max_context` | — | Compact against this many tokens when the model's window is larger. Never raises a model's limit. |
 | `cache_compact.enabled` | `false` | Compact an idle session once, just before its last request leaves the provider's prompt cache. See [Compacting while the cache is warm](#compacting-while-the-cache-is-warm). User-scoped. |
 | `cache_compact.margin_secs` | `60` | How long before the cache window closes to fire. |
 | `cache_compact.context_floor` | `150000` | Below this many context tokens a cold read is cheap and nothing fires. |
