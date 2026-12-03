@@ -34,7 +34,7 @@ at list price.
 - Found on the way: the compaction request does not retry a 429
   (`summarize_once`), while a normal step does. Eight parallel runs hit
   the Go rate limit and four turns died with "compaction call failed".
-  Not fixed here.
+  Fixed: side requests now wait on the same two retry budgets as a step.
 - One model, small samples. A weaker model, or one that reads files
   whole, may behave like the paper's baseline.
 

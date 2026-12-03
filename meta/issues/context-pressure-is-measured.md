@@ -34,10 +34,11 @@ before changing anything.
 `compaction.max_context` and the rig are in. The baseline is at the
 ceiling on both tasks (audit 112/112 down to a 20K window, build 87–90
 of 90 down to 32K), so the candidate arms were not built; numbers are
-in DEVLOG.md. Open: the compaction request does not retry a 429, and
-the 256 KiB `read` cap stayed untested because the model did not read
-whole files. A weaker model is the next thing to try if this is taken
-further.
+in DEVLOG.md. The runs found that the compaction request did not retry
+a 429; it now uses the step loop's retry budgets. Untested: the 256 KiB
+`read` cap, because the model did not read whole files. A weaker model
+is the next thing to try if this is taken further. Closed 2026-12-03
+with the baseline table as the result.
 
 ## Notes
 
