@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Score one run. Usage: score.py RUN_DIR TRUTH_JSON WINDOW
 
-RUN_DIR holds work/answers.json, events.ndjson (`ilar exec --json`) and
-state/ (the session store). Prints one JSON line.
+RUN_DIR holds events.ndjson (`ilar exec --json`), state/ (the session
+store) and the result: work/answers.json for an audit task (scored
+against TRUTH_JSON), or tests.out for a build task (TRUTH_JSON absent).
+Prints one JSON line.
 """
 
 import json
@@ -30,9 +32,7 @@ def jsonl(path):
             pass
 
 
-def main():
-    run, truth_path, window = Path(sys.argv[1]), Path(sys.argv[2]), int(sys.argv[3])
-    truth = json.loads(truth_path.read_text())
+def audit_score(run, truth):
     try:
         answers = json.loads((run / "work" / "answers.json").read_text())
     except (OSError, json.JSONDecodeError):
@@ -46,6 +46,24 @@ def main():
         for field, value in fields.items()
         if isinstance(answers.get(name) or {}, dict)
     )
+    return right, total
+
+
+def build_score(run):
+    """The hidden test runner's last line: {"passed": N, "total": M, ...}."""
+    try:
+        result = json.loads((run / "tests.out").read_text().strip().splitlines()[-1])
+        return result["passed"], result["total"]
+    except (OSError, IndexError, KeyError, json.JSONDecodeError):
+        return 0, 0
+
+
+def main():
+    run, truth_path, window = Path(sys.argv[1]), Path(sys.argv[2]), int(sys.argv[3])
+    if truth_path.exists():
+        right, total = audit_score(run, json.loads(truth_path.read_text()))
+    else:
+        right, total = build_score(run)
 
     events = list(jsonl(run / "events.ndjson")) if (run / "events.ndjson").exists() else []
     tools = {}

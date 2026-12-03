@@ -5,7 +5,8 @@
 #
 #   rig.sh build TAG              build $ROOT/src into image ctxp:TAG
 #   rig.sh test [CARGO ARGS]      cargo test in the builder container
-#   rig.sh task NAME [GEN ARGS]   generate task NAME (gen_task.py args)
+#   rig.sh task NAME [GEN ARGS]   generate audit task NAME (gen_task.py args)
+#   rig.sh buildtask NAME         install the build task (build/) as NAME
 #   rig.sh run ARM TAG TASK N [EXTRA_TOML_FILE]
 #                                 N runs of TASK on image ctxp:TAG
 #   rig.sh report                 score table over all runs
@@ -54,6 +55,13 @@ one_run() {
         "ctxp:$tag" sh -c 'ilar exec --json --no-project-instructions --model "$0" <TASK.md' \
         "$MODEL" >"$run/events.ndjson" 2>"$run/stderr.log" || echo "exit $?" >>"$run/stderr.log"
     rm -f "$run/config/ilar.toml"
+    # A build task is scored by tests the agent never saw. Its code is
+    # untrusted, so the tests run in a container too, without network.
+    if [ -d "$ROOT/tasks/$task/tests" ]; then
+        timeout 600 podman run --rm --name "ctxp-$task-$arm-$index-tests" --memory 2g \
+            --network none -v "$run/work:/work" -v "$ROOT/tasks/$task/tests:/tests:ro" \
+            "ctxp:$tag" python3 /tests/run_tests.py /work >"$run/tests.out" 2>"$run/tests.err" || true
+    fi
     python3 "$HERE/score.py" "$run" "$ROOT/tasks/$task/truth.json" "$WINDOW" |
         jq -c --arg arm "$arm" --arg task "$task" '{arm: $arm, task: $task} + .' >"$run/score.json"
     cat "$run/score.json"
@@ -78,6 +86,11 @@ task)
     mkdir -p "$ROOT/tasks/$name"
     python3 "$HERE/gen_task.py" "$ROOT/tasks/$name/work" "$ROOT/tasks/$name/truth.json" "$@"
     du -sh "$ROOT/tasks/$name/work"
+    ;;
+buildtask)
+    mkdir -p "$ROOT/tasks/$2/work"
+    cp "$HERE/build/SPEC.md" "$ROOT/tasks/$2/work/TASK.md"
+    cp -r "$HERE/build/tests" "$ROOT/tasks/$2/tests"
     ;;
 run)
     arm=$2 tag=$3 task=$4 count=$5 extra=${6:-}
