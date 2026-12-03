@@ -1,0 +1,8 @@
+# Runtime image for one evaluation run. The ilar binary is built by
+# rig.sh in a throwaway rust container and copied in as ./ilar.
+FROM docker.io/library/debian:trixie-slim
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates git python3 ripgrep jq \
+    && rm -rf /var/lib/apt/lists/*
+COPY ilar /usr/local/bin/ilar
+WORKDIR /work
