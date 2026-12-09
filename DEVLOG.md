@@ -1,5 +1,20 @@
 # DEVLOG
 
+## OpenRouter goes on the Responses wire (2026-12-09)
+
+Muse Ember 1.1 Free is on OpenRouter but not on Zen or Go (Zen's
+`muse-ember-1.1-free` refuses API keys: "Free models work in
+OpenCode"). OpenRouter's chat endpoint answers tool calls, but its
+reasoning comes only as an encrypted `reasoning_details` blob that the
+chat wire does not keep, and the lead-in text carries no phase. Its
+`/responses` endpoint gives Ember's reasoning as encrypted items and
+tags the lead-in `phase: "commentary"`, as Zen does for Muse Spark. A
+replay round answered, with 372 of 609 input tokens cached. So the
+`openrouter` provider is the existing Responses wire with
+`store: false` (OpenRouter keeps no response state), not a chat
+dialect. A live `ilar exec` turn ran glob and two parallel reads; the
+session log held three encrypted reasoning items, one per round.
+
 ## Context pressure, measured (2026-12-03)
 
 ["Agent Harnesses Need Their eBPF"](https://ut-infraai.github.io/2026/12/01/agent-harnesses-need-their-ebpf/)
