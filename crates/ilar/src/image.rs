@@ -195,23 +195,79 @@ pub fn from_file_bytes(bytes: &[u8]) -> Option<ImageContent> {
 }
 
 /// [`from_file_bytes`], with the reason when it is refused: an unknown
-/// format, a [`refusal`], or a PNG that does not decode. A broken PNG
-/// is refused rather than passed on: providers refuse it, and it would
-/// stay in the history failing every later request (2026-12-09).
+/// format, a [`refusal`], or a picture that does not decode. A broken
+/// image is refused rather than passed on: providers refuse it, and it
+/// would stay in the history failing every later request (2026-12-09).
 pub fn intake(bytes: &[u8]) -> Result<ImageContent, String> {
     let media_type = media_type(bytes).ok_or("not a supported image (png, jpeg, webp, gif)")?;
     if let Some(why) = refusal(bytes) {
         return Err(why);
     }
     if media_type != "image/png" {
+        decodes(media_type, bytes)?;
         return Ok(ImageContent::new(media_type, bytes));
     }
     match shrunk_png(bytes) {
         Shrunk::Image(image) => Ok(image),
         // Already as small as it is going to get.
         Shrunk::AsItStands => Ok(ImageContent::new(media_type, bytes)),
-        Shrunk::TooBig => Err("a picture too large to decode".into()),
-        Shrunk::Corrupt(error) => Err(format!("the PNG does not decode ({error})")),
+        Shrunk::TooBig => Err(TOO_BIG.into()),
+        Shrunk::Corrupt(error) => Err(undecodable(bytes, &error)),
+    }
+}
+
+const TOO_BIG: &str = "a picture too large to decode";
+
+fn undecodable(bytes: &[u8], error: &dyn std::fmt::Display) -> String {
+    let format = format_name(bytes).unwrap_or("image");
+    format!("the {format} does not decode ({error})")
+}
+
+/// Whether a JPEG, WebP or GIF decodes, or why not. They go out as
+/// their own bytes, so the pixels are thrown away; only the first frame
+/// of an animation is read. Lenient where the decoders are: a truncated
+/// JPEG decodes with its missing rows filled, as most decoders do.
+fn decodes(media_type: &str, bytes: &[u8]) -> Result<(), String> {
+    let corrupt = |error: &dyn std::fmt::Display| undecodable(bytes, error);
+    let fits = |width: usize, height: usize| {
+        within_decode_limits(width, height)
+            .then_some(())
+            .ok_or_else(|| TOO_BIG.to_string())
+    };
+    match media_type {
+        "image/jpeg" => {
+            let mut decoder = zune_jpeg::JpegDecoder::new(std::io::Cursor::new(bytes));
+            decoder.decode_headers().map_err(|e| corrupt(&e))?;
+            let (width, height) = decoder
+                .dimensions()
+                .ok_or_else(|| corrupt(&"no frame header"))?;
+            fits(width, height)?;
+            decoder.decode().map(drop).map_err(|e| corrupt(&e))
+        }
+        "image/webp" => {
+            let mut decoder = image_webp::WebPDecoder::new(std::io::Cursor::new(bytes))
+                .map_err(|e| corrupt(&e))?;
+            let (width, height) = decoder.dimensions();
+            fits(width as usize, height as usize)?;
+            let size = decoder
+                .output_buffer_size()
+                .ok_or_else(|| TOO_BIG.to_string())?;
+            decoder
+                .read_image(&mut vec![0; size])
+                .map_err(|e| corrupt(&e))
+        }
+        "image/gif" => {
+            let mut options = gif::DecodeOptions::new();
+            options.set_color_output(gif::ColorOutput::Indexed);
+            let mut decoder = options.read_info(bytes).map_err(|e| corrupt(&e))?;
+            fits(usize::from(decoder.width()), usize::from(decoder.height()))?;
+            match decoder.read_next_frame() {
+                Ok(Some(_)) => Ok(()),
+                Ok(None) => Err(corrupt(&"no frame")),
+                Err(error) => Err(corrupt(&error)),
+            }
+        }
+        _ => Ok(()),
     }
 }
 
@@ -592,6 +648,35 @@ mod tests {
         assert!(why.starts_with("the PNG does not decode"), "{why}");
     }
 
+    /// JPEG, WebP and GIF go out as their own bytes, but only when they
+    /// decode: a broken one would stay in the history like a broken PNG.
+    #[test]
+    fn a_jpeg_webp_or_gif_that_does_not_decode_is_refused_with_the_reason() {
+        let jpeg = super::encode_jpeg(8, 8, &[200u8; 8 * 8 * 4]).unwrap();
+        let mut webp = Vec::new();
+        image_webp::WebPEncoder::new(&mut webp)
+            .encode(&[200u8; 8 * 8 * 4], 8, 8, image_webp::ColorType::Rgba8)
+            .unwrap();
+        // The classic 1x1 GIF89a.
+        let gif = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\xff\xff\xff\x00\x00\x00!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;".to_vec();
+        for (good, name) in [(jpeg, "JPEG"), (webp, "WebP"), (gif, "GIF")] {
+            let carried = super::intake(&good).unwrap_or_else(|why| panic!("{name}: {why}"));
+            // Its own bytes, not a re-encoding.
+            assert_eq!(
+                carried,
+                ImageContent::new(carried.media_type.clone(), &good)
+            );
+            // The header survives, the picture does not.
+            let mut broken = good[..20].to_vec();
+            broken.extend_from_slice(&[0x55; 40]);
+            let why = super::intake(&broken).expect_err(name);
+            assert!(
+                why.starts_with(&format!("the {name} does not decode")),
+                "{why}"
+            );
+        }
+    }
+
     /// File bytes are bounded in the one place that knows what an
     /// image is, so every door — a drop, a chat attachment, the read
     /// tool — gets the same answer, and says which one it is.
@@ -677,9 +762,9 @@ mod tests {
         assert_eq!(media_type(b"plain text"), None);
 
         // A jpeg passes through byte-identically with its own type.
-        let jpeg = b"\xFF\xD8\xFF\xE0fake jpeg body";
-        let content = from_file_bytes(jpeg).unwrap();
-        assert_eq!(content, ImageContent::new("image/jpeg", jpeg));
+        let jpeg = encode_jpeg(8, 8, &[200u8; 8 * 8 * 4]).unwrap();
+        let content = from_file_bytes(&jpeg).unwrap();
+        assert_eq!(content, ImageContent::new("image/jpeg", &jpeg));
 
         // A small png passes through untouched: its JPEG would be bigger.
         let small = encode_png(4, 4, &[9u8; 4 * 4 * 4]).unwrap();

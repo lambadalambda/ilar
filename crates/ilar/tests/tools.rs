@@ -592,7 +592,7 @@ async fn read_describes_an_oversized_image_without_decoding_it() {
 #[tokio::test]
 async fn read_attaches_a_jpeg_without_re_encoding_it() {
     let dir = tempfile::tempdir().unwrap();
-    let bytes = b"\xFF\xD8\xFF\xE0\x00\x10JFIF\x00 not really a jpeg body".to_vec();
+    let bytes = ilar::image::encode_jpeg(8, 8, &[200; 8 * 8 * 4]).unwrap();
     std::fs::write(dir.path().join("photo.jpg"), &bytes).unwrap();
     let out = run(
         &registry(),
