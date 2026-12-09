@@ -45,7 +45,7 @@
 
 ## Milestone 10 — Everyday polish
 
-(all complete — see issues_archive.md)
+- [ ] [Messages show when they were sent](issues/messages-show-when-they-were-sent.md)
 
 ## Milestone 11 — Beyond the terminal
 
