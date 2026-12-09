@@ -294,10 +294,11 @@ fn count_remaining_lines<R: BufRead>(
 ///
 /// In a vision session an image within [`MAX_IMAGE_BYTES`] comes back
 /// attached to its description. Everything that can go wrong on that path
-/// — a non-vision model, an oversized file, an unsupported or corrupt
-/// image, an unreadable second pass — falls back to the plain description
-/// rather than an error: the model asked to read a file, and a one-line
-/// answer is still an answer.
+/// — a non-vision model, an oversized file, an image the intake refuses,
+/// an unreadable second pass — falls back to a description rather than
+/// an error: the model asked to read a file, and a one-line answer is
+/// still an answer. A refused image's line says why, so a model that
+/// wrote a broken PNG learns it.
 fn sniff_binary<R: BufRead>(
     reader: &mut R,
     path: &std::path::Path,
@@ -315,14 +316,23 @@ fn sniff_binary<R: BufRead>(
     };
     if may_attach_image(vision, total_bytes)
         && let Some(attached) =
-            super::binary::describe_attached_image(display_path, head, reported_bytes)
-        && let Some(image) = std::fs::read(path)
-            .ok()
-            .as_deref()
-            .and_then(crate::image::from_file_bytes)
-        && let Some(output) = attached_output(attached, image)
+            super::binary::describe_image(display_path, head, reported_bytes, None)
+        && let Ok(bytes) = std::fs::read(path)
     {
-        return Ok(Some(output));
+        match crate::image::intake(&bytes) {
+            Ok(image) => {
+                if let Some(output) = attached_output(attached, image) {
+                    return Ok(Some(output));
+                }
+            }
+            Err(why) => {
+                if let Some(refused) =
+                    super::binary::describe_image(display_path, head, reported_bytes, Some(&why))
+                {
+                    return Ok(Some(ToolOutput::text(refused)));
+                }
+            }
+        }
     }
     Ok(Some(ToolOutput::text(description)))
 }

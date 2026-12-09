@@ -328,16 +328,9 @@ async fn read_distinguishes_empty_file_from_offset_past_end() {
     );
 }
 
+/// A PNG that decodes: transparent, so it stays a PNG on its way out.
 fn png_bytes(width: u32, height: u32) -> Vec<u8> {
-    let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
-    bytes.extend_from_slice(&13_u32.to_be_bytes());
-    bytes.extend_from_slice(b"IHDR");
-    bytes.extend_from_slice(&width.to_be_bytes());
-    bytes.extend_from_slice(&height.to_be_bytes());
-    bytes.extend_from_slice(&[8, 6, 0, 0, 0]);
-    bytes.extend_from_slice(&[0x1f, 0x15, 0xc4, 0x89]);
-    bytes.extend_from_slice(&(0..=255_u32).map(|b| b as u8).collect::<Vec<u8>>());
-    bytes
+    ilar::image::encode_png(width, height, &vec![0; (width * height * 4) as usize]).unwrap()
 }
 
 #[tokio::test]
@@ -486,6 +479,37 @@ async fn read_returns_the_image_itself_in_a_vision_session() {
     );
     assert!(!out.content.contains("do not retry"), "{}", out.content);
     assert_eq!(out.content.lines().count(), 1, "{}", out.content);
+}
+
+/// A broken PNG is not attached; the result says why, so the model can
+/// fix whatever wrote it instead of sending it to a provider that
+/// refuses it.
+#[tokio::test]
+async fn read_says_why_a_png_that_does_not_decode_is_not_attached() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut bytes = png_bytes(48, 32);
+    bytes.truncate(bytes.len() - 20);
+    std::fs::write(dir.path().join("shot.png"), &bytes).unwrap();
+    let out = run(
+        &registry(),
+        "read",
+        serde_json::json!({"path": "shot.png"}),
+        &vision_ctx(dir.path()),
+    )
+    .await;
+    assert!(out.images().is_empty(), "{:?}", out);
+    assert!(out.content.contains("PNG image, 48x32"), "{}", out.content);
+    assert!(
+        out.content
+            .contains("not attached: the PNG does not decode"),
+        "{}",
+        out.content
+    );
+    assert!(
+        !out.content.contains("the image itself follows"),
+        "{}",
+        out.content
+    );
 }
 
 #[tokio::test]

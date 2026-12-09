@@ -186,27 +186,33 @@ pub fn format_name(bytes: &[u8]) -> Option<&'static str> {
 /// File bytes → attachment. JPEG, WebP and GIF pass through as
 /// themselves (every provider takes them). A PNG is decoded, fitted to
 /// [`INGEST_MAX_DIM`], and stored as whichever is smaller: itself, or
-/// a JPEG of it when it has no transparency. A PNG that fails to
-/// decode passes through untouched.
+/// a JPEG of it when it has no transparency.
 ///
-/// `None` for anything that is not an image this program will carry:
-/// an unknown format, more bytes than [`MAX_IMAGE_FILE_BYTES`], or a
-/// header declaring more pixels than [`MAX_IMAGE_PIXELS`]. A caller
-/// with a person to tell asks [`refusal`] which of those it was.
+/// `None` for anything that is not an image this program will carry;
+/// [`intake`] says which it was.
 pub fn from_file_bytes(bytes: &[u8]) -> Option<ImageContent> {
-    let media_type = media_type(bytes)?;
-    if refusal(bytes).is_some() {
-        return None;
+    intake(bytes).ok()
+}
+
+/// [`from_file_bytes`], with the reason when it is refused: an unknown
+/// format, a [`refusal`], or a PNG that does not decode. A broken PNG
+/// is refused rather than passed on: providers refuse it, and it would
+/// stay in the history failing every later request (2026-12-09).
+pub fn intake(bytes: &[u8]) -> Result<ImageContent, String> {
+    let media_type = media_type(bytes).ok_or("not a supported image (png, jpeg, webp, gif)")?;
+    if let Some(why) = refusal(bytes) {
+        return Err(why);
     }
-    if media_type == "image/png" {
-        return match shrunk_png(bytes) {
-            Shrunk::Image(image) => Some(image),
-            // Already as small as it is going to get.
-            Shrunk::AsItStands => Some(ImageContent::new(media_type, bytes)),
-            Shrunk::TooBig => None,
-        };
+    if media_type != "image/png" {
+        return Ok(ImageContent::new(media_type, bytes));
     }
-    Some(ImageContent::new(media_type, bytes))
+    match shrunk_png(bytes) {
+        Shrunk::Image(image) => Ok(image),
+        // Already as small as it is going to get.
+        Shrunk::AsItStands => Ok(ImageContent::new(media_type, bytes)),
+        Shrunk::TooBig => Err("a picture too large to decode".into()),
+        Shrunk::Corrupt(error) => Err(format!("the PNG does not decode ({error})")),
+    }
 }
 
 /// Why these bytes will not be carried, in a sentence somebody can
@@ -243,11 +249,13 @@ pub fn declared_size(bytes: &[u8]) -> Option<(u32, u32)> {
 }
 
 /// What [`shrunk_png`] found: a smaller picture, nothing worth
-/// changing, or a declared size no decode may be attempted at.
+/// changing, a declared size no decode may be attempted at, or bytes
+/// that do not decode.
 enum Shrunk {
     Image(ImageContent),
     AsItStands,
     TooBig,
+    Corrupt(String),
 }
 
 /// The smaller of the PNG fitted to the ingest size and its JPEG.
@@ -255,7 +263,7 @@ fn shrunk_png(bytes: &[u8]) -> Shrunk {
     let (width, height, rgba) = match decode_png(bytes) {
         Decoded::Pixels(width, height, rgba) => (width, height, rgba),
         Decoded::TooBig => return Shrunk::TooBig,
-        Decoded::Undecodable => return Shrunk::AsItStands,
+        Decoded::Corrupt(error) => return Shrunk::Corrupt(error),
     };
     let fitted = downscale_rgba(width, height, &rgba, INGEST_MAX_DIM);
     let (width, height, rgba) = match &fitted {
@@ -288,16 +296,18 @@ enum Decoded {
     /// More pixels than [`MAX_IMAGE_PIXELS`]: refused before the frame
     /// buffer is allocated, which is the whole point of the check.
     TooBig,
-    /// Not a PNG this decoder can read, at any size.
-    Undecodable,
+    /// The decoder's own error: a header, chunk or pixel data it cannot
+    /// read.
+    Corrupt(String),
 }
 
 /// A PNG's pixels as RGBA8, when it decodes and is small enough to.
 fn decode_png(bytes: &[u8]) -> Decoded {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
-    let Ok(mut reader) = decoder.read_info() else {
-        return Decoded::Undecodable;
+    let mut reader = match decoder.read_info() {
+        Ok(reader) => reader,
+        Err(error) => return Decoded::Corrupt(error.to_string()),
     };
     // The header is read; nothing the size of the picture has been
     // allocated yet. This is the only moment the check is free.
@@ -306,11 +316,12 @@ fn decode_png(bytes: &[u8]) -> Decoded {
         return Decoded::TooBig;
     }
     let Some(size) = reader.output_buffer_size() else {
-        return Decoded::Undecodable;
+        return Decoded::TooBig;
     };
     let mut buf = vec![0; size];
-    let Ok(info) = reader.next_frame(&mut buf) else {
-        return Decoded::Undecodable;
+    let info = match reader.next_frame(&mut buf) {
+        Ok(info) => info,
+        Err(error) => return Decoded::Corrupt(error.to_string()),
     };
     buf.truncate(info.buffer_size());
     let (width, height) = (info.width as usize, info.height as usize);
@@ -329,7 +340,10 @@ fn decode_png(bytes: &[u8]) -> Decoded {
             .iter()
             .flat_map(|&[v, a]| [v, v, v, a])
             .collect(),
-        png::ColorType::Indexed => return Decoded::Undecodable,
+        // `normalize_to_color8` expands palettes, so this is not reached.
+        png::ColorType::Indexed => {
+            return Decoded::Corrupt("indexed colour after expansion".into());
+        }
     };
     Decoded::Pixels(width, height, rgba)
 }
@@ -563,6 +577,19 @@ mod tests {
         // An ordinary screenshot is untouched by any of this.
         let png = super::encode_png(64, 48, &vec![9u8; 64 * 48 * 4]).expect("encodes");
         assert!(super::from_file_bytes(&png).is_some());
+    }
+
+    /// A PNG whose pixel data is shorter than its header promises is
+    /// not handed to a provider: they refuse it, and it would stay in
+    /// the session's history failing every later request. Its reason
+    /// goes back instead, so the model can fix whatever wrote it.
+    #[test]
+    fn a_png_that_does_not_decode_is_refused_with_the_reason() {
+        // Valid CRCs, four rows of pixels, four hundred declared.
+        let short = png_claiming(4, 400);
+        assert!(super::from_file_bytes(&short).is_none());
+        let why = super::intake(&short).expect_err("refused");
+        assert!(why.starts_with("the PNG does not decode"), "{why}");
     }
 
     /// File bytes are bounded in the one place that knows what an

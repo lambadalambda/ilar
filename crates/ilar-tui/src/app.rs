@@ -2798,22 +2798,15 @@ impl App {
             Ok(_) | Err(_) => {}
         }
         match std::fs::read(path) {
-            Ok(bytes) => match ilar::image::from_file_bytes(&bytes) {
-                Some(image) => return self.attach_image(image),
-                // A format nothing here reads, or a picture it will
-                // not decode — two different answers, and saying the
-                // first about the second would be a lie about a file
-                // the person can see is a PNG.
-                None => self.set_notice(
-                    match ilar::image::refusal(&bytes) {
-                        Some(why) => format!("{}: {why}", path.display()),
-                        None => format!(
-                            "{} is not a supported image (png, jpeg, webp, gif)",
-                            path.display()
-                        ),
-                    },
-                    NoticeLevel::Warning,
-                ),
+            // A format nothing here reads, a picture too big to decode,
+            // or a broken PNG: the intake says which, because saying the
+            // first about the others would be a lie about a file the
+            // person can see is a PNG.
+            Ok(bytes) => match ilar::image::intake(&bytes) {
+                Ok(image) => return self.attach_image(image),
+                Err(why) => {
+                    self.set_notice(format!("{}: {why}", path.display()), NoticeLevel::Warning)
+                }
             },
             Err(error) => self.set_notice(
                 format!("cannot read {}: {error}", path.display()),

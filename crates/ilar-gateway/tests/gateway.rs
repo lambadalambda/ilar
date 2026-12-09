@@ -1032,8 +1032,7 @@ async fn a_scheduled_turn_refuses_an_ungranted_secret_rather_than_asking_the_cha
 async fn attachments_reach_the_model_and_files_go_back_out_by_path() {
     let dir = tempfile::tempdir().unwrap();
     let picture = dir.path().join("picture.png");
-    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
-    png.extend_from_slice(&[0; 32]);
+    let png = ilar::image::encode_png(4, 4, &[0; 64]).unwrap();
     std::fs::write(&picture, &png).unwrap();
     let report = dir.path().join("report.txt");
     std::fs::write(&report, "quarterly numbers").unwrap();

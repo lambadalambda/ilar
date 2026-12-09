@@ -36,23 +36,36 @@ pub fn describe(display_path: &str, head: &[u8], total_bytes: u64) -> Option<Str
 }
 
 /// The [`describe`] line for an image whose bytes the result actually
-/// carries, so the hint points at the attachment instead of telling the
-/// model not to retry. `None` when `head` is not an image at all — which
-/// is also how a caller tells an image apart from generic binary data.
-pub(crate) fn describe_attached_image(
+/// carries (`refused` is `None`), so the hint points at the attachment
+/// instead of telling the model not to retry; or for one the intake
+/// refused, with its reason in place of the hint. `None` when `head` is
+/// not an image at all — which is also how a caller tells an image
+/// apart from generic binary data.
+pub(crate) fn describe_image(
     display_path: &str,
     head: &[u8],
     total_bytes: u64,
+    refused: Option<&str>,
 ) -> Option<String> {
-    // Not "binary file": that is what a refusal says, and a model that
-    // learned it means "cannot see" took a seen image for a refused one.
-    Some(line(
-        "image",
-        display_path,
-        &image_kind(head)?,
-        total_bytes,
-        IMAGE_FOLLOWS_HINT,
-    ))
+    let kind = image_kind(head)?;
+    Some(match refused {
+        // Not "binary file": that is what a refusal says, and a model that
+        // learned it means "cannot see" took a seen image for a refused one.
+        None => line(
+            "image",
+            display_path,
+            &kind,
+            total_bytes,
+            IMAGE_FOLLOWS_HINT,
+        ),
+        Some(why) => line(
+            "binary file",
+            display_path,
+            &kind,
+            total_bytes,
+            &format!("not attached: {why}"),
+        ),
+    })
 }
 
 fn line(label: &str, display_path: &str, kind: &str, total_bytes: u64, hint: &str) -> String {
@@ -179,15 +192,15 @@ mod tests {
     /// an image it was looking at and went to borrow somebody's eyes.
     #[test]
     fn only_images_get_the_attached_image_hint() {
-        let described = describe_attached_image("a.png", &png(48, 32), 289).unwrap();
+        let described = describe_image("a.png", &png(48, 32), 289, None).unwrap();
         assert_eq!(
             described,
             "(image: a.png — PNG image, 48x32, 289 bytes; the image itself follows)"
         );
         // Generic binary has no image to attach.
-        assert!(describe_attached_image("blob.bin", &[0_u8; 64], 64).is_none());
+        assert!(describe_image("blob.bin", &[0_u8; 64], 64, None).is_none());
         // …and text is not binary at all, on either entry point.
-        assert!(describe_attached_image("f.txt", b"plain text\n", 11).is_none());
+        assert!(describe_image("f.txt", b"plain text\n", 11, None).is_none());
     }
 
     #[test]
