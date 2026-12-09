@@ -2150,12 +2150,19 @@ pub fn attachments(media: &[PathBuf]) -> (Vec<ImageContent>, String) {
                 continue;
             }
         };
-        match ilar::image::from_file_bytes(&bytes) {
-            Some(image) => {
+        match ilar::image::intake(&bytes) {
+            Ok(image) => {
                 images.push(image);
                 notes.push_str(&format!("\n(image attached, also at {})", path.display()));
             }
-            None => notes.push_str(&format!(
+            // An image refused for a reason says so; any other file is
+            // just a file.
+            Err(why) if ilar::image::media_type(&bytes).is_some() => notes.push_str(&format!(
+                "\n(image not attached: {}, {} bytes — {why})",
+                path.display(),
+                bytes.len()
+            )),
+            Err(_) => notes.push_str(&format!(
                 "\n(file attached: {}, {} bytes — read it if it matters)",
                 path.display(),
                 bytes.len()

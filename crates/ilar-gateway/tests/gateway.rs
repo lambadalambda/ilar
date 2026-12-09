@@ -1034,6 +1034,9 @@ async fn attachments_reach_the_model_and_files_go_back_out_by_path() {
     let picture = dir.path().join("picture.png");
     let png = ilar::image::encode_png(4, 4, &[0; 64]).unwrap();
     std::fs::write(&picture, &png).unwrap();
+    // A PNG cut short: providers refuse it, so it must not reach the turn.
+    let broken = dir.path().join("broken.png");
+    std::fs::write(&broken, &png[..png.len() - 20]).unwrap();
     let report = dir.path().join("report.txt");
     std::fs::write(&report, "quarterly numbers").unwrap();
     std::fs::create_dir_all(dir.path().join("workspace")).unwrap();
@@ -1058,7 +1061,7 @@ async fn attachments_reach_the_model_and_files_go_back_out_by_path() {
     fake.inject_with_media(
         "look at these",
         "chat-1",
-        vec![picture.clone(), report.clone()],
+        vec![picture.clone(), broken.clone(), report.clone()],
     )
     .await;
     fake.wait_for_sent(1, WAIT).await;
@@ -1088,6 +1091,15 @@ async fn attachments_reach_the_model_and_files_go_back_out_by_path() {
     );
     assert!(
         user.0.contains(&format!("also at {}", picture.display())),
+        "{}",
+        user.0
+    );
+    assert!(
+        user.0.contains(&format!(
+            "image not attached: {}, {} bytes — the PNG does not decode",
+            broken.display(),
+            png.len() - 20
+        )),
         "{}",
         user.0
     );
