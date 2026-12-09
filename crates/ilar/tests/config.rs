@@ -143,7 +143,7 @@ fn defaults_when_no_config_exists() {
     // A tuned dark theme by default; `terminal` is opt-in for people who
     // want their own terminal colours instead.
     assert_eq!(config.general.theme, "carbon");
-    assert_eq!(config.providers.len(), 5); // openai, anthropic, zai, and two opencode gateways
+    assert_eq!(config.providers.len(), 6); // openai, anthropic, zai, two opencode gateways, openrouter
     assert_eq!(config.providers["anthropic"].api_key, None);
     assert!(config.providers.contains_key("zai"));
     assert_eq!(
@@ -793,6 +793,31 @@ fn configured_providers_expose_their_supported_models() {
             .any(|model| model.full_id() == "openai/gpt-5.6-sol")
     );
     assert!(models.iter().any(|model| model.full_id() == "zai/glm-4.7"));
+}
+
+/// An OpenRouter key opens its rows; their ids keep the vendor's slash.
+#[test]
+fn an_openrouter_key_reaches_its_rows() {
+    let ember = "openrouter/meta/muse-ember-1.1:free";
+    let (_g, empty) = tempdir();
+    let none = Loader::with_env(vec![])
+        .config_dir(empty)
+        .resolve()
+        .unwrap();
+    assert!(none.provider_result(ember).is_err());
+
+    let (_g, empty) = tempdir();
+    let config = Loader::with_env(vec![("ILAR_OPENROUTER_API_KEY", "ok".to_string())])
+        .config_dir(empty)
+        .resolve()
+        .unwrap();
+    assert!(config.provider_result(ember).is_ok());
+    assert!(
+        config
+            .available_models()
+            .iter()
+            .any(|model| model.full_id() == ember)
+    );
 }
 
 /// One key opens both OpenCode gateways, and each lists its own rows.

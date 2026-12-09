@@ -57,6 +57,11 @@ theme = "carbon"
 [providers.opencode-go]
 # base_url = "https://opencode.ai/zen/go/v1"
 
+# OpenRouter, on its Responses endpoint: cataloged rows as
+# openrouter/<vendor>/<id>. api_key from ILAR_OPENROUTER_API_KEY (env).
+# [providers.openrouter]
+# base_url = "https://openrouter.ai/api/v1"
+
 # Your own OpenAI-compatible endpoint (llama.cpp, ollama, vLLM, a
 # gateway...). Each section is one model, reachable as custom/<name>.
 # Required: base_url and context. Everything else is optional.

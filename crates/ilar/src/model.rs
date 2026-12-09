@@ -540,6 +540,11 @@ static PRICING: &[(&str, &str, ModelPricing)] = &[
         pricing!(0.1, 0.5, Some(0.004), Some(0.0)),
     ),
     (
+        "openrouter",
+        "meta/muse-ember-1.1:free",
+        pricing!(0.0, 0.0, Some(0.0), None),
+    ),
+    (
         "opencode",
         "mistral-large-4",
         pricing!(0.68, 2.09, Some(0.07), None),
@@ -1053,6 +1058,7 @@ impl ModelInfo {
             | ModelAccess::OpenAiBoth
             | ModelAccess::OpenCodeResponses
             | ModelAccess::OpenCodeGemini
+            | ModelAccess::OpenRouter
             | ModelAccess::Anthropic => false,
         }
     }
@@ -1092,6 +1098,8 @@ pub(crate) enum ModelAccess {
     OpenCodeResponses,
     /// Gemini 4 Neon on Zen's native GenerateContent wire.
     OpenCodeGemini,
+    /// An OpenRouter row, served on its stateless `/responses`.
+    OpenRouter,
     /// A `[models.<name>]` entry. Its configuration *is* its route, so
     /// there is no reachability question to ask about it.
     Custom,
@@ -1209,6 +1217,19 @@ static CATALOG: &[ModelInfo] = &[
         1_048_576,
         270_000,
         OpenCodeResponses
+    )
+    .vision()
+    .reasoning(EFFORT_MINIMAL_TO_MAX)
+    .message_phase(),
+    // OpenRouter's listing (2026-12-09); commentary phase and encrypted
+    // reasoning in a live `/responses` probe. Free until 2026-12-15.
+    model!(
+        "openrouter",
+        "meta/muse-ember-1.1:free",
+        "Muse Ember 1.1 Free",
+        1_048_576,
+        524_288,
+        OpenRouter
     )
     .vision()
     .reasoning(EFFORT_MINIMAL_TO_MAX)
@@ -2526,9 +2547,12 @@ pub fn with_output_cap(
         _ => cap,
     };
     let key = match model.map(|model| model.access) {
-        Some(ModelAccess::OpenAi | ModelAccess::OpenAiBoth | ModelAccess::OpenCodeResponses) => {
-            "max_output_tokens"
-        }
+        Some(
+            ModelAccess::OpenAi
+            | ModelAccess::OpenAiBoth
+            | ModelAccess::OpenCodeResponses
+            | ModelAccess::OpenRouter,
+        ) => "max_output_tokens",
         _ => "max_tokens",
     };
     let mut table = match options {
@@ -2564,9 +2588,10 @@ pub fn variant_options(full_id: &str, variant: Option<&str>) -> anyhow::Result<s
     }
     // The wire decides the spelling, and the access says which wire.
     match model.access {
-        ModelAccess::OpenAi | ModelAccess::OpenAiBoth | ModelAccess::OpenCodeResponses => {
-            Ok(serde_json::json!({"reasoning": {"effort": variant}}))
-        }
+        ModelAccess::OpenAi
+        | ModelAccess::OpenAiBoth
+        | ModelAccess::OpenCodeResponses
+        | ModelAccess::OpenRouter => Ok(serde_json::json!({"reasoning": {"effort": variant}})),
         // GLM-5.3 thinking levels; `thinking.type` must be "enabled"
         // (disabling is unsupported and rejected by the API).
         ModelAccess::ZaiCodingPlan | ModelAccess::ZaiBoth => Ok(serde_json::json!({
@@ -2869,6 +2894,34 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// OpenRouter's listing and a live `/responses` probe (2026-12-09):
+    /// encrypted reasoning, commentary phase, a 512K output cap, free.
+    #[test]
+    fn openrouter_ember_matches_its_listing() {
+        let id = "openrouter/meta/muse-ember-1.1:free";
+        let row = find(id).expect("cataloged");
+        assert_eq!(row.name, "Muse Ember 1.1 Free");
+        assert_eq!(
+            (row.context_limit, row.output_limit, compaction_limit(row)),
+            (1_048_576, 524_288, 524_288)
+        );
+        assert!(row.vision && row.message_phase && !row.replays_thinking());
+        assert_eq!(
+            row.variants().iter().map(|v| v.id).collect::<Vec<_>>(),
+            ["minimal", "low", "medium", "high", "xhigh", "max"]
+        );
+        assert_eq!(
+            variant_options(id, Some("max")).unwrap(),
+            serde_json::json!({"reasoning": {"effort": "max"}})
+        );
+        assert_eq!(
+            with_output_cap(serde_json::Value::Null, id, Some(u64::MAX)),
+            serde_json::json!({"max_output_tokens": 524_288})
+        );
+        let price = pricing_for(id).expect("priced");
+        assert_eq!((price.input, price.output), (0.0, 0.0));
     }
 
     #[test]

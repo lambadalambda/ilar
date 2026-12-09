@@ -99,6 +99,45 @@ async fn drain(mut stream: ilar::provider::EventStream) -> Vec<ProviderEvent> {
     events
 }
 
+/// Backends that keep no response state (the ChatGPT login, OpenRouter)
+/// get `store: false` and are asked for encrypted reasoning, so it can
+/// be replayed through a tool loop.
+#[tokio::test]
+async fn stateless_backends_ask_for_encrypted_reasoning() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ilar::auth::AuthStore::open(dir.path().to_path_buf());
+    store
+        .save(&ilar::auth::TokenSet {
+            access_token: "t".into(),
+            refresh_token: None,
+            id_token: None,
+            account_id: None,
+        })
+        .await
+        .unwrap();
+    for model in ["openai/gpt-5.2", "openrouter/meta/muse-ember-1.1:free"] {
+        let (base, server) = http_server(fixture("openai_text.sse"));
+        let provider = if model.starts_with("openai/") {
+            ilar::provider::openai::OpenAIProvider::with_chatgpt_auth(store.clone(), Some(base))
+        } else {
+            ilar::provider::openrouter::provider("k".into(), Some(base))
+        };
+        drain(provider.stream(Request::with_model(model)).unwrap()).await;
+        let raw = server.await.unwrap();
+        assert!(raw.starts_with("POST /responses HTTP/1.1"), "{raw}");
+        let body: serde_json::Value =
+            serde_json::from_str(raw.split_once("\r\n\r\n").unwrap().1).unwrap();
+        // The vendor's slash stays in the wire id.
+        assert_eq!(body["model"], model.split_once('/').unwrap().1);
+        assert_eq!(body["store"], false, "{model}");
+        assert_eq!(
+            body["include"],
+            serde_json::json!(["reasoning.encrypted_content"]),
+            "{model}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn text_fixture_maps_to_neutral_events() {
     let base = http_server(fixture("openai_text.sse")).0;

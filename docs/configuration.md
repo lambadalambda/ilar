@@ -305,6 +305,8 @@ work. See [experiments and limits](../experiments/sandbox/README.md).
 | `providers.opencode.api_key` | `ILAR_OPENCODE_API_KEY` | OpenCode API key, used as `opencode/<model>`. See [OpenCode Zen and Go](#opencode-zen-and-go). |
 | `providers.opencode-go.base_url` | `https://opencode.ai/zen/go/v1` | Override the OpenCode Go base URL. |
 | `providers.opencode-go.api_key` | `ILAR_OPENCODE_API_KEY` | The same key, used as `opencode-go/<model>`. |
+| `providers.openrouter.base_url` | `https://openrouter.ai/api/v1` | Override the OpenRouter base URL. |
+| `providers.openrouter.api_key` | `ILAR_OPENROUTER_API_KEY` | OpenRouter API key, used as `openrouter/<vendor>/<model>`. See [OpenRouter](#openrouter). |
 | `models.<name>.*` | — | Your own OpenAI-compatible endpoint, used as `custom/<name>`. See [Bring your own model](#bring-your-own-model). |
 | `endpoints.<name>.*` | — | An OpenAI-compatible server whose models are discovered from its listing, each used as `<name>/<id>`. See [Discover an endpoint's models](#discover-an-endpoints-models). |
 | `agent.max_iterations` | `1000` | Max provider calls per user turn (runaway-loop backstop). |
@@ -428,7 +430,7 @@ and a config that names one is refused at startup rather than mid-turn:
 ```
 
 Names are validated too: no slashes (the id already has one), not empty, and not
-`openai`, `zai`, `opencode`, `opencode-go` or `custom` — a section named after a
+`openai`, `zai`, `opencode`, `opencode-go`, `openrouter` or `custom` — a section named after a
 provider would produce an id nothing could resolve.
 
 ### Context and compaction
@@ -633,6 +635,20 @@ same holds for every model a discovered `[endpoints.<name>]` or
 the field loses nothing. The Responses wire has its own reasoning items, and
 OpenAI's chat wire hands no thinking back at all, so their thinking stays
 where it was, as a local note in the log.
+
+## OpenRouter
+
+Set `ILAR_OPENROUTER_API_KEY` (or `api_key` under `[providers.openrouter]`)
+and OpenRouter's cataloged rows appear as `openrouter/<vendor>/<id>`, for
+example `openrouter/meta/muse-ember-1.1:free`. ilar uses OpenRouter's
+Responses endpoint, not chat completions: there the model's encrypted
+reasoning and its commentary phase come back and are replayed through a
+tool loop. OpenRouter keeps no response state, so every request is sent
+with `store: false`.
+
+Only the rows in ilar's catalog are offered. For any other OpenRouter
+model, use a [`[models.<name>]`](#bring-your-own-model) entry on the chat
+wire.
 
 ## Compacting while the cache is warm
 

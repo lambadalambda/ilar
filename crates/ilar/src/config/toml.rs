@@ -426,6 +426,21 @@ static PROVIDERS: &[ProviderKind] = &[
         reaches: opencode_reaches,
         build: opencode_go_provider,
     },
+    ProviderKind {
+        name: crate::provider::openrouter::PREFIX,
+        api_key_env: crate::provider::openrouter::API_KEY_ENV,
+        auth_values: &[],
+        fallback_context_limit: 128_000,
+        reaches: |settings, access| {
+            settings.api_key.is_some() && access == crate::model::ModelAccess::OpenRouter
+        },
+        build: |_, settings| {
+            Some(Box::new(crate::provider::openrouter::provider(
+                settings.api_key.clone()?,
+                settings.base_url.clone(),
+            )))
+        },
+    },
 ];
 
 /// A base URL in its one canonical form, or why it is not one: an

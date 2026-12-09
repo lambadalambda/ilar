@@ -30,6 +30,9 @@ pub struct OpenAIProvider {
     prefix: &'static str,
     base_url: String,
     prompt_cache_key: bool,
+    /// The backend keeps no response state (`store: false`), so reasoning
+    /// is asked for encrypted and replayed from the session.
+    stateless: bool,
     affinity: Affinity,
     token_url: String,
     http: reqwest::Client,
@@ -45,6 +48,7 @@ impl OpenAIProvider {
             prefix: "openai",
             base_url: base_url.unwrap_or_else(|| "https://api.openai.com/v1".into()),
             prompt_cache_key,
+            stateless: false,
             // Codex-backend headers; the public API has no use for them.
             affinity: Affinity::None,
             token_url: format!("{}/oauth/token", crate::auth::AUTH_BASE),
@@ -60,6 +64,8 @@ impl OpenAIProvider {
             prefix: "openai",
             base_url: base_url.unwrap_or_else(|| "https://chatgpt.com/backend-api/codex".into()),
             prompt_cache_key,
+            // The ChatGPT backend rejects server-side state retention.
+            stateless: true,
             affinity: if prompt_cache_key {
                 Affinity::Codex
             } else {
@@ -74,6 +80,13 @@ impl OpenAIProvider {
     /// gateway that names its models `<prefix>/<id>`.
     pub fn with_prefix(mut self, prefix: &'static str) -> Self {
         self.prefix = prefix;
+        self
+    }
+
+    /// Send `store: false` on every request, for a backend that keeps
+    /// no response state (see [`super::openrouter`]).
+    pub fn stateless(mut self) -> Self {
+        self.stateless = true;
         self
     }
 
@@ -347,8 +360,9 @@ impl Provider for OpenAIProvider {
     fn stream(&self, req: Request) -> anyhow::Result<EventStream> {
         let mut body = self.wire_body(&req)?;
         let is_chatgpt = matches!(self.auth, Auth::ChatGpt { .. });
-        if is_chatgpt && let Some(object) = body.as_object_mut() {
-            // The ChatGPT backend rejects server-side state retention.
+        if self.stateless
+            && let Some(object) = body.as_object_mut()
+        {
             object.insert("store".into(), serde_json::json!(false));
         }
         if let Some(object) = body.as_object_mut()
