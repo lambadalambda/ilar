@@ -249,7 +249,7 @@ fn complete<R: Runtime>(app: &mut App, completion: Completion, runtime: &mut R) 
                     .iter()
                     .rev()
                     .find_map(|line| match line {
-                        Line_::Assistant(text) => Some(crate::goal_achieved_in(text)),
+                        Line_::Assistant { text, .. } => Some(crate::goal_achieved_in(text)),
                         _ => None,
                     })
                     .unwrap_or(false);
@@ -612,7 +612,7 @@ mod tests {
     fn transcript_carries(app: &App, needle: &str) -> bool {
         app.lines().iter().any(|line| match line {
             Line_::System(text)
-            | Line_::User(text)
+            | Line_::User { text, .. }
             | Line_::Task { text, .. }
             | Line_::Job { text, .. }
             | Line_::Note { text, .. } => text.contains(needle),
@@ -870,7 +870,7 @@ mod tests {
         assert!(
             app.lines()
                 .iter()
-                .all(|line| !matches!(line, Line_::User(_))),
+                .all(|line| !matches!(line, Line_::User { .. })),
             "/compact leaked into the transcript"
         );
     }

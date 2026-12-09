@@ -21,7 +21,11 @@ use crate::{diff, markdown, theme};
 #[derive(Debug, Clone, PartialEq)]
 #[allow(clippy::large_enum_variant)] // Tool entries own bounded detail and nested agent activity.
 pub(crate) enum Line_ {
-    User(String),
+    /// What the person said; `at` is when, shown at the row's right.
+    User {
+        text: String,
+        at: Option<Stamp>,
+    },
     Task {
         id: String,
         text: String,
@@ -41,7 +45,12 @@ pub(crate) enum Line_ {
         text: String,
         expanded: bool,
     },
-    Assistant(String),
+    /// A reply; `at` is when it started arriving, or when a restored
+    /// one was recorded.
+    Assistant {
+        text: String,
+        at: Option<Stamp>,
+    },
     Thought {
         /// Click-target id; empty for nested subagent previews, which are
         /// not expandable.
@@ -76,6 +85,21 @@ pub(crate) enum Line_ {
     /// the person had typed something they never saw.
     Incoming(String),
     System(String),
+}
+
+/// When a message was sent, in the reader's own time zone.
+pub(crate) type Stamp = chrono::DateTime<chrono::Local>;
+
+impl Line_ {
+    /// A user message with no time to show.
+    pub(crate) fn user(text: String) -> Self {
+        Self::User { text, at: None }
+    }
+
+    /// A reply with no time to show.
+    pub(crate) fn assistant(text: String) -> Self {
+        Self::Assistant { text, at: None }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -435,9 +459,62 @@ fn settled_prefix_len(text: &str, from: usize) -> usize {
     settled
 }
 
+/// Room for a message's time at the right of its first row. The body
+/// gives up those columns on every row, so it wraps once and evenly; a
+/// terminal too narrow for both keeps the body and drops the time.
+fn stamp_layout(at: Option<Stamp>, width: u16) -> (u16, Option<String>) {
+    const MIN_BODY: u16 = 32;
+    let Some(at) = at else {
+        return (width, None);
+    };
+    let stamp = stamp_text(at, chrono::Local::now());
+    let reserve = stamp.chars().count() as u16 + 1;
+    if width < reserve + MIN_BODY {
+        return (width, None);
+    }
+    (width - reserve, Some(stamp))
+}
+
+/// To the second, so the gap between two messages reads off the screen;
+/// a message from another day says which.
+fn stamp_text(at: Stamp, now: Stamp) -> String {
+    let format = if at.date_naive() == now.date_naive() {
+        "%H:%M:%S"
+    } else {
+        "%b %-d %H:%M:%S"
+    };
+    at.format(format).to_string()
+}
+
+/// Pad `row` to the body's width and put the time after it, muted.
+fn put_stamp(row: &mut Line<'static>, body: usize, stamp: &str) {
+    let pad = body.saturating_sub(row.width()) + 1;
+    row.spans.push(Span::raw(" ".repeat(pad)));
+    row.spans
+        .push(Span::styled(stamp.to_string(), Style::default().fg(MUTED)));
+}
+
+/// A message's rows wrapped at the `body` width of its [`stamp_layout`],
+/// with `stamp` on the first row when there is one.
+fn stamped_rows(lines: Vec<Line<'static>>, body: u16, stamp: Option<&str>) -> Vec<Line<'static>> {
+    let mut rows: Vec<_> = lines
+        .into_iter()
+        .flat_map(|line| wrap_entry_line(line, body as usize))
+        .collect();
+    if let (Some(stamp), Some(first)) = (stamp, rows.first_mut()) {
+        put_stamp(first, body as usize, stamp);
+    }
+    rows
+}
+
 /// An assistant reply's rows, through the memo: the settled prefix is
 /// put back by reference, and only what streamed since it is rendered.
-fn reply_rows(text: &str, width: u16, memo: &mut Option<ReplyMemo>) -> EntryRows {
+fn reply_rows(
+    text: &str,
+    at: Option<Stamp>,
+    width: u16,
+    memo: &mut Option<ReplyMemo>,
+) -> EntryRows {
     let kept = memo
         .take()
         .filter(|memo| !memo.prefix.is_empty() && text.starts_with(&memo.prefix));
@@ -450,11 +527,17 @@ fn reply_rows(text: &str, width: u16, memo: &mut Option<ReplyMemo>) -> EntryRows
     // was consumed: leading blank lines settle and render nothing, and
     // a separator flushed over nothing would be a row the whole render
     // does not have.
+    // Every part wraps at the body width; only the part that draws the
+    // first row carries the time.
+    let (body, stamp) = stamp_layout(at, width);
     let part = |from: usize, to: usize, continued: bool| {
-        assistant_lines(&text[from..to], width, continued)
-            .into_iter()
-            .flat_map(|line| wrap_entry_line(line, width as usize))
-            .map(|line| TranscriptRow { line, target: None })
+        stamped_rows(
+            assistant_lines(&text[from..to], body, continued),
+            body,
+            stamp.as_deref().filter(|_| !continued),
+        )
+        .into_iter()
+        .map(|line| TranscriptRow { line, target: None })
     };
     let mut settled = kept.unwrap_or(ReplyMemo {
         prefix: String::new(),
@@ -595,7 +678,8 @@ impl TranscriptRenderCache {
             .entries
             .get_mut(resume)
             .filter(|entry| {
-                entry.range.start == line && matches!(lines.get(line), Some(Line_::Assistant(_)))
+                entry.range.start == line
+                    && matches!(lines.get(line), Some(Line_::Assistant { .. }))
             })
             .and_then(|entry| entry.children.reply.take());
         self.entries.truncate(resume);
@@ -1349,11 +1433,14 @@ pub(crate) fn apply_subagent_activity(
 // needs to narrow its rebuild.
 // ---------------------------------------------------------------------
 
-/// Grow the last assistant reply, or start one.
+/// Grow the last assistant reply, or start one, stamped now.
 pub(crate) fn append_text_delta(lines: &mut Vec<Line_>, text: &str) -> usize {
     match lines.last_mut() {
-        Some(Line_::Assistant(current)) => current.push_str(text),
-        _ => lines.push(Line_::Assistant(text.to_string())),
+        Some(Line_::Assistant { text: current, .. }) => current.push_str(text),
+        _ => lines.push(Line_::Assistant {
+            text: text.to_string(),
+            at: Some(chrono::Local::now()),
+        }),
     }
     lines.len() - 1
 }
@@ -1695,7 +1782,10 @@ pub(crate) fn apply_child_loop_event(
         // A parent's task_message, delivered — shown when the child
         // actually saw it, like the root's own steers.
         LoopEvent::Steered { text, images } => {
-            lines.push(Line_::User(user_text_with_images(text, images)));
+            lines.push(Line_::User {
+                text: user_text_with_images(text, images),
+                at: Some(chrono::Local::now()),
+            });
             Some(lines.len() - 1)
         }
         LoopEvent::TextDelta(text) => Some(append_text_delta(lines, text)),
@@ -1897,7 +1987,7 @@ fn entry_rows(
 ) -> EntryRows {
     match entry {
         TranscriptEntry::Item(item) => match *item {
-            Line_::Assistant(text) => reply_rows(text, width, &mut children.reply),
+            Line_::Assistant { text, at } => reply_rows(text, *at, width, &mut children.reply),
             tool @ Line_::Tool { .. } => tool_entry_rows(
                 tool,
                 expanded_groups,
@@ -2380,8 +2470,8 @@ pub(crate) fn shed_payloads(lines: &mut [Line_]) {
 }
 
 fn agent_live_preview(lines: &[Line_]) -> Vec<Line_> {
-    let mut preview = if let Some(Line_::Assistant(text)) = lines.last() {
-        vec![Line_::Assistant(preview_tail(text))]
+    let mut preview = if let Some(Line_::Assistant { text, .. }) = lines.last() {
+        vec![Line_::assistant(preview_tail(text))]
     } else {
         lines
             .iter()
@@ -2674,7 +2764,11 @@ pub(crate) fn transcript_entry_lines(
     activity_started: std::time::Instant,
 ) -> Vec<Line<'static>> {
     match entry {
-        Line_::Assistant(text) => assistant_lines(text, width, false),
+        Line_::Assistant { text, at } => reply_rows(text, *at, width, &mut None)
+            .into_vec()
+            .into_iter()
+            .map(|row| row.line)
+            .collect(),
         Line_::Thought {
             id,
             text,
@@ -2734,7 +2828,14 @@ pub(crate) fn transcript_entry_lines(
             }
             output
         }
-        Line_::User(text) => speaker_lines(text, "you  ", theme::USER),
+        Line_::User { text, at } => {
+            let (body, stamp) = stamp_layout(*at, width);
+            stamped_rows(
+                speaker_lines(text, "you  ", theme::USER),
+                body,
+                stamp.as_deref(),
+            )
+        }
         // The same shape, a different speaker: this one came from the
         // agent that delegated the work.
         Line_::Incoming(text) => speaker_lines(text, "from ", theme::REASONING),
@@ -2812,7 +2913,7 @@ pub(crate) fn transcript_markdown(session_id: &str, lines: &[Line_]) -> String {
 fn append_markdown(output: &mut String, lines: &[Line_]) {
     for line in lines {
         match line {
-            Line_::User(text) => {
+            Line_::User { text, .. } => {
                 output.push_str("\n## You\n\n");
                 output.push_str(text);
                 output.push('\n');
@@ -2822,7 +2923,7 @@ fn append_markdown(output: &mut String, lines: &[Line_]) {
                 output.push_str(text);
                 output.push('\n');
             }
-            Line_::Assistant(text) => {
+            Line_::Assistant { text, .. } => {
                 output.push_str("\n## ilar\n\n");
                 output.push_str(text);
                 output.push('\n');
@@ -3334,7 +3435,7 @@ mod tests {
         };
         let long = "the quick brown fox jumps over the lazy dog and keeps going well past the edge";
         for entry in [
-            Line_::User(long.into()),
+            Line_::user(long.into()),
             Line_::System(long.into()),
             Line_::Task {
                 id: "t".into(),
@@ -3363,8 +3464,83 @@ mod tests {
             }
         }
         // A row that fits is untouched, gutter and all.
-        let short = transcript_entry_lines(&Line_::User("hi".into()), 30, now, now);
+        let short = transcript_entry_lines(&Line_::user("hi".into()), 30, now, now);
         assert_eq!(wrap_entry_line(short[0].clone(), 30).len(), 1);
+    }
+
+    fn today_at(hour: u32, minute: u32, second: u32) -> Stamp {
+        chrono::Local::now()
+            .date_naive()
+            .and_hms_opt(hour, minute, second)
+            .unwrap()
+            .and_local_timezone(chrono::Local)
+            .earliest()
+            .unwrap()
+    }
+
+    /// A message says when it came, at the right of its first row, and
+    /// the body wraps short of it; without a time nothing moves.
+    #[test]
+    fn a_message_shows_its_time_on_its_first_row() {
+        let now = std::time::Instant::now();
+        let text = |line: &ratatui::text::Line<'_>| {
+            line.spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect::<String>()
+        };
+        let long = "the quick brown fox jumps over the lazy dog and keeps going well past the edge";
+        let at = Some(today_at(10, 9, 41));
+        for (stamped, plain) in [
+            (
+                Line_::User {
+                    text: long.into(),
+                    at,
+                },
+                Line_::user(long.into()),
+            ),
+            (
+                Line_::Assistant {
+                    text: long.into(),
+                    at,
+                },
+                Line_::assistant(long.into()),
+            ),
+        ] {
+            let rows = transcript_entry_lines(&stamped, 60, now, now);
+            let first = text(&rows[0]);
+            assert!(first.ends_with(" 10:09:41"), "{first:?}");
+            for row in &rows {
+                assert!(row.width() <= 60, "{:?}", text(row));
+            }
+            assert!(rows[1..].iter().all(|row| !text(row).contains("10:09")));
+
+            let unstamped = transcript_entry_lines(&plain, 60, now, now);
+            assert!(unstamped.iter().all(|row| !text(row).contains("10:09")));
+            assert!(unstamped.len() <= rows.len());
+        }
+        // Too narrow for both: the words keep the room.
+        let narrow = transcript_entry_lines(
+            &Line_::User {
+                text: long.into(),
+                at,
+            },
+            30,
+            now,
+            now,
+        );
+        assert!(narrow.iter().all(|row| !text(row).contains("10:09")));
+    }
+
+    #[test]
+    fn a_message_from_another_day_says_which() {
+        let now = today_at(12, 0, 0);
+        assert_eq!(stamp_text(today_at(10, 9, 41), now), "10:09:41");
+        let earlier = today_at(10, 9, 41) - chrono::Duration::days(1);
+        assert_eq!(
+            stamp_text(earlier, now),
+            earlier.format("%b %-d 10:09:41").to_string()
+        );
     }
 
     /// An error line is told apart from chatter by its gutter.
@@ -3616,10 +3792,10 @@ mod tests {
         *state = ToolState::Succeeded;
         *child_running = false;
 
-        let mut lines = vec![Line_::Assistant("kept prose".into()), row];
+        let mut lines = vec![Line_::assistant("kept prose".into()), row];
         shed_payloads(&mut lines);
 
-        assert!(matches!(&lines[0], Line_::Assistant(text) if text == "kept prose"));
+        assert!(matches!(&lines[0], Line_::Assistant { text, .. } if text == "kept prose"));
         let Line_::Tool {
             argument_detail,
             tail,
@@ -3658,7 +3834,7 @@ mod tests {
     #[test]
     fn an_animating_agent_row_does_not_re_render_its_child_transcript() {
         let child: Vec<Line_> = (0..60)
-            .map(|index| Line_::Assistant(format!("## step {index}\n\nbody *text* here")))
+            .map(|index| Line_::assistant(format!("## step {index}\n\nbody *text* here")))
             .collect();
         let lines = vec![agent_row("task-1", child, true)];
         let groups = std::collections::HashSet::new();
@@ -3708,7 +3884,7 @@ mod tests {
         // A change to the child marks the entry, and the rows follow it.
         let mut grown = lines.clone();
         if let Some(Line_::Tool { child_lines, .. }) = grown.first_mut() {
-            child_lines.push(Line_::Assistant("the last word".into()));
+            child_lines.push(Line_::assistant("the last word".into()));
         }
         cache.mark_dirty_from(0, 2);
         cache.update(&grown, &groups, 2, 80, start, start);
@@ -3728,7 +3904,7 @@ mod tests {
     #[test]
     fn an_animating_agent_row_shares_its_child_rows_rather_than_copying_them() {
         let child: Vec<Line_> = (0..60)
-            .map(|index| Line_::Assistant(format!("step {index}")))
+            .map(|index| Line_::assistant(format!("step {index}")))
             .collect();
         let lines = vec![agent_row("task-1", child, true)];
         let groups = std::collections::HashSet::new();
@@ -3855,9 +4031,12 @@ mod tests {
         .into_iter()
         .map(String::from)
         .collect();
-        for text in &corpus {
+        for (text, at) in corpus
+            .iter()
+            .flat_map(|text| [(text, None), (text, Some(today_at(10, 9, 41)))])
+        {
             let width = 40;
-            let whole = reply_rows(text, width, &mut None).into_vec();
+            let whole = reply_rows(text, at, width, &mut None).into_vec();
             for step in [1usize, 3, 7, 50] {
                 let mut memo = None;
                 let mut rows = Vec::new();
@@ -3867,7 +4046,7 @@ mod tests {
                     while !text.is_char_boundary(end) {
                         end += 1;
                     }
-                    rows = reply_rows(&text[..end], width, &mut memo).into_vec();
+                    rows = reply_rows(&text[..end], at, width, &mut memo).into_vec();
                 }
                 assert_eq!(rows.len(), whole.len(), "{text:?} in steps of {step}");
                 for (index, (streamed, direct)) in rows.iter().zip(&whole).enumerate() {
@@ -3886,7 +4065,7 @@ mod tests {
     #[test]
     fn a_reply_memo_settles_at_the_last_blank_line_and_shares_its_rows() {
         let mut memo = None;
-        reply_rows("one\n\ntwo\n\nthr", 40, &mut memo);
+        reply_rows("one\n\ntwo\n\nthr", None, 40, &mut memo);
         let first = memo.as_ref().expect("settled");
         assert_eq!(first.prefix, "one\n\ntwo\n");
         let held = first
@@ -3895,7 +4074,7 @@ mod tests {
             .map(std::sync::Arc::clone)
             .collect::<Vec<_>>();
 
-        reply_rows("one\n\ntwo\n\nthree", 40, &mut memo);
+        reply_rows("one\n\ntwo\n\nthree", None, 40, &mut memo);
         let same = memo.as_ref().unwrap();
         assert_eq!(same.prefix, "one\n\ntwo\n");
         assert_eq!(same.blocks.len(), held.len());
@@ -3907,7 +4086,7 @@ mod tests {
             "no block settled: nothing copied"
         );
 
-        reply_rows("one\n\ntwo\n\nthree\n\nfour", 40, &mut memo);
+        reply_rows("one\n\ntwo\n\nthree\n\nfour", None, 40, &mut memo);
         let grown = memo.as_ref().unwrap();
         assert_eq!(grown.prefix, "one\n\ntwo\n\nthree\n");
         // The settle is one new block; the earlier ones are untouched.
@@ -3919,10 +4098,10 @@ mod tests {
         );
 
         // A text that does not extend the prefix starts over.
-        reply_rows("something else\n\nentirely", 40, &mut memo);
+        reply_rows("something else\n\nentirely", None, 40, &mut memo);
         assert_eq!(memo.as_ref().unwrap().prefix, "something else\n");
         // No blank line yet: nothing to keep.
-        reply_rows("still going", 40, &mut memo);
+        reply_rows("still going", None, 40, &mut memo);
         assert!(memo.is_none());
     }
 
@@ -3934,7 +4113,7 @@ mod tests {
         let groups = std::collections::HashSet::new();
         let now = std::time::Instant::now();
         let mut cache = TranscriptRenderCache::default();
-        let mut lines = vec![Line_::User("go".into()), Line_::Assistant("a\n\nb".into())];
+        let mut lines = vec![Line_::user("go".into()), Line_::assistant("a\n\nb".into())];
         cache.update(&lines, &groups, 1, 80, now, now);
         assert_eq!(
             cache.entries[1]
@@ -3951,7 +4130,7 @@ mod tests {
         assert_eq!(memo.prefix, "a\n\nb\n");
         // A reply that is no longer the last line is finished: its memo
         // goes, so a restored session does not hold every reply twice.
-        lines.push(Line_::User("more".into()));
+        lines.push(Line_::user("more".into()));
         cache.mark_dirty_from(2, 3);
         cache.update(&lines, &groups, 3, 80, now, now);
         assert!(
@@ -4101,7 +4280,7 @@ mod tests {
     #[test]
     fn the_transcript_tail_keeps_a_blank_row_off_the_input() {
         let mut cache = TranscriptRenderCache::default();
-        let lines = vec![Line_::Assistant("done".into())];
+        let lines = vec![Line_::assistant("done".into())];
         let expanded = std::collections::HashSet::new();
         let now = std::time::Instant::now();
         cache.update(&lines, &expanded, 1, 40, now, now);
@@ -4424,7 +4603,7 @@ mod tests {
     #[test]
     fn transcript_markdown_renders_all_line_kinds() {
         let lines = vec![
-            Line_::User("fix the bug".into()),
+            Line_::user("fix the bug".into()),
             Line_::Thought {
                 id: "thought:1".into(),
                 text: "check the parser\nthen the lexer".into(),
@@ -4450,7 +4629,7 @@ mod tests {
                 child_running: false,
                 child_session_id: None,
             },
-            Line_::Assistant("Fixed it.".into()),
+            Line_::assistant("Fixed it.".into()),
             Line_::System("switched to zai/glm-5.3".into()),
         ];
         let markdown = transcript_markdown("abcd1234-rest", &lines);
@@ -4478,9 +4657,9 @@ mod tests {
         assert!(!preview.contains("finding number 5"), "{preview}");
 
         // A live child with a long reply previews bounded in the parent.
-        let child = vec![Line_::Assistant(long.clone())];
+        let child = vec![Line_::assistant(long.clone())];
         let previewed = agent_live_preview(&child);
-        let Some(Line_::Assistant(text)) = previewed.first() else {
+        let Some(Line_::Assistant { text, .. }) = previewed.first() else {
             panic!("assistant preview expected: {previewed:?}");
         };
         assert!(text.lines().count() <= 3, "{text}");
@@ -4490,11 +4669,11 @@ mod tests {
     fn transcript_uses_neutral_body_text_and_distinct_reasoning_color() {
         let now = std::time::Instant::now();
         let assistant =
-            transcript_entry_lines(&Line_::Assistant("plain response".into()), 80, now, now);
+            transcript_entry_lines(&Line_::assistant("plain response".into()), 80, now, now);
         assert_eq!(assistant[0].spans[0].style.fg, Some(theme::ASSISTANT));
         assert_eq!(assistant[0].spans[1].style.fg, Some(theme::PRIMARY));
 
-        let user = transcript_entry_lines(&Line_::User("plain request".into()), 80, now, now);
+        let user = transcript_entry_lines(&Line_::user("plain request".into()), 80, now, now);
         assert_eq!(user[0].spans[0].style.fg, Some(theme::USER));
         assert_eq!(user[0].spans[1].style.fg, Some(theme::PRIMARY));
 
@@ -4592,7 +4771,7 @@ mod tests {
     fn markdown_tables_use_the_transcript_content_width() {
         let now = std::time::Instant::now();
         let rows = transcript_entry_lines(
-            &Line_::Assistant(
+            &Line_::assistant(
                 "| Phase | Estimate |\n| --- | ---: |\n| Signed-device testing | 1–2 weeks |"
                     .into(),
             ),

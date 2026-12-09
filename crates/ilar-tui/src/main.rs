@@ -7970,7 +7970,7 @@ mod tests {
             focus
                 .lines
                 .iter()
-                .any(|line| matches!(line, Line_::Assistant(text) if text.contains("replayed child reply"))),
+                .any(|line| matches!(line, Line_::Assistant { text, .. } if text.contains("replayed child reply"))),
             "{:?}",
             focus.lines
         );

@@ -1667,7 +1667,10 @@ impl App {
         if !self.push_notification_row(text) {
             self.lines
                 .push(Line_::System(format!("task notification: {description}")));
-            self.lines.push(Line_::User(text.to_string()));
+            self.lines.push(Line_::User {
+                text: text.to_string(),
+                at: Some(chrono::Local::now()),
+            });
         }
         self.touch_transcript(Some(from));
     }
@@ -1686,10 +1689,10 @@ impl App {
     ) -> usize {
         let from = self.lines.len();
         if !(images.is_empty() && self.push_notification_row(text)) {
-            self.lines
-                .push(Line_::User(crate::transcript::user_text_with_images(
-                    text, images,
-                )));
+            self.lines.push(Line_::User {
+                text: crate::transcript::user_text_with_images(text, images),
+                at: Some(chrono::Local::now()),
+            });
         }
         self.touch_transcript(Some(from));
         from
@@ -4815,8 +4818,8 @@ mod tests {
     fn transcript_search_finds_jumps_and_restores() {
         let mut app = App::new();
         app.lines = (0..40)
-            .map(|index| Line_::User(format!("message number {index}")))
-            .chain(std::iter::once(Line_::Assistant(
+            .map(|index| Line_::user(format!("message number {index}")))
+            .chain(std::iter::once(Line_::assistant(
                 "the special needle answer".into(),
             )))
             .collect();
@@ -4865,12 +4868,12 @@ mod tests {
         let mut app = App::new();
         app.lines = (0..6)
             .map(|index| {
-                Line_::User(format!(
+                Line_::user(format!(
                     "filler line {index} carrying enough words to wrap several times once the \
                      terminal is made narrow"
                 ))
             })
-            .chain(std::iter::once(Line_::Assistant(
+            .chain(std::iter::once(Line_::assistant(
                 "the special needle answer".into(),
             )))
             .collect();
@@ -6084,7 +6087,9 @@ mod tests {
 
         let focus = app.focus.as_ref().expect("focus open");
         assert_eq!(focus.lines[0], Line_::System("replayed history".into()));
-        assert_eq!(focus.lines[1], Line_::Assistant("fresh words".into()));
+        assert!(
+            matches!(&focus.lines[1], Line_::Assistant { text, at: Some(_) } if text == "fresh words")
+        );
         assert!(
             matches!(
                 &focus.lines[2],
@@ -6092,7 +6097,7 @@ mod tests {
                     if id == "tool-9"
                         && child_lines
                             .iter()
-                            .any(|line| matches!(line, Line_::Assistant(text) if text == "deeper words"))
+                            .any(|line| matches!(line, Line_::Assistant { text, .. } if text == "deeper words"))
             ),
             "{:?}",
             focus.lines
@@ -6271,7 +6276,7 @@ mod tests {
     #[test]
     fn the_focus_view_renders_over_the_transcript_with_an_honest_footer() {
         let mut app = App::new();
-        app.push_transcript_line(Line_::Assistant("root prose".into()));
+        app.push_transcript_line(Line_::assistant("root prose".into()));
         app.agents_view = vec![AgentRow {
             session_id: "child-a".into(),
             depth: 0,
@@ -6287,7 +6292,7 @@ mod tests {
         app.focus = Some(FocusView::new(
             "child-a".into(),
             "explore · survey the picker core".into(),
-            vec![Line_::Assistant("seeded child reply".into())],
+            vec![Line_::assistant("seeded child reply".into())],
             true,
         ));
         let screen = |app: &mut App| {
@@ -7103,12 +7108,12 @@ mod tests {
         crate::transcript::push_tool_row(&mut lines, "t1", "g1".into(), "task");
         let mut delegation = lines.pop().expect("the row just pushed");
         if let Line_::Tool { child_lines, .. } = &mut delegation {
-            child_lines.push(Line_::Assistant("the child's own words".into()));
+            child_lines.push(Line_::assistant("the child's own words".into()));
         }
         app.lines = vec![
-            Line_::User("the kept question".into()),
+            Line_::user("the kept question".into()),
             delegation,
-            Line_::User("typed just now".into()),
+            Line_::user("typed just now".into()),
         ];
 
         // Nothing folded: the screen is the whole conversation.
@@ -7715,7 +7720,7 @@ mod tests {
         ));
         assert!(app.pending_images.is_empty());
         assert!(
-            matches!(app.lines.last(), Some(Line_::User(text)) if text.contains("[image attached: png")),
+            matches!(app.lines.last(), Some(Line_::User { text, .. }) if text.contains("[image attached: png")),
             "{:?}",
             app.lines.last()
         );
@@ -8002,7 +8007,7 @@ mod tests {
         let backend = ratatui::backend::TestBackend::new(32, 10);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
         let mut app = App::new();
-        app.lines = vec![Line_::Assistant(
+        app.lines = vec![Line_::assistant(
             "abcdefghijklmnopqrstuvwxyz0123456789".into(),
         )];
 
@@ -8020,7 +8025,7 @@ mod tests {
         let backend = ratatui::backend::TestBackend::new(48, 12);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
         let mut app = App::new();
-        app.lines = vec![Line_::Assistant(
+        app.lines = vec![Line_::assistant(
             "- final list item\n\n## Section\n\nParagraph text.".into(),
         )];
 
@@ -8320,14 +8325,14 @@ mod tests {
     fn top_level_items_have_one_blank_separator_row() {
         let mut app = App::new();
         app.lines = vec![
-            Line_::User("Question".into()),
+            Line_::user("Question".into()),
             Line_::Thought {
                 id: String::new(),
                 text: "Answering".into(),
                 complete: true,
                 expanded: false,
             },
-            Line_::Assistant("Response".into()),
+            Line_::assistant("Response".into()),
         ];
 
         let rendered = app
@@ -9717,7 +9722,7 @@ mod tests {
     fn transcript_cache_rebuilds_only_the_changed_streaming_entry() {
         let mut app = App::new();
         app.lines = vec![
-            Line_::Assistant("final **answer**".into()),
+            Line_::assistant("final **answer**".into()),
             Line_::Tool {
                 id: "done".into(),
                 group_id: "test:0".into(),
@@ -9737,7 +9742,7 @@ mod tests {
                 child_running: false,
                 child_session_id: None,
             },
-            Line_::Assistant("stream".into()),
+            Line_::assistant("stream".into()),
         ];
         let now = std::time::Instant::now();
         app.transcript_cache.update(
@@ -9910,7 +9915,7 @@ mod tests {
         app.lines = (0..1_000)
             .map(|index| Line_::System(format!("row {index}")))
             .collect();
-        app.lines.push(Line_::Assistant("stream".into()));
+        app.lines.push(Line_::assistant("stream".into()));
         let now = std::time::Instant::now();
         let render = |app: &mut App| {
             app.transcript_cache.update(
@@ -10251,7 +10256,7 @@ mod tests {
         for target in toggles {
             let mut app = App::new();
             app.lines = (0..500)
-                .map(|index| Line_::Assistant(format!("## reply {index}\n\nwith *body* text")))
+                .map(|index| Line_::assistant(format!("## reply {index}\n\nwith *body* text")))
                 .collect();
             app.lines.push(Line_::Thought {
                 id: "thought:1".into(),
@@ -10289,8 +10294,8 @@ mod tests {
     fn cached_transcript_output_matches_the_existing_renderer() {
         let mut app = App::new();
         app.lines = vec![
-            Line_::User("hello\nthere".into()),
-            Line_::Assistant("## Result\n\nA **styled** response that wraps.".into()),
+            Line_::user("hello\nthere".into()),
+            Line_::assistant("## Result\n\nA **styled** response that wraps.".into()),
             Line_::System("finished".into()),
         ];
         let width = 24;
@@ -10333,7 +10338,7 @@ mod tests {
         let backend = ratatui::backend::TestBackend::new(140, 12);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
         let mut app = App::new();
-        app.lines.push(Line_::Assistant("visible prose".into()));
+        app.lines.push(Line_::assistant("visible prose".into()));
 
         terminal.draw(|frame| app.render(frame)).unwrap();
 
@@ -10797,7 +10802,7 @@ mod tests {
         assert_eq!(waiting_texts(&app.queued_messages), vec!["second"]);
         assert!(app.busy, "a started turn marks the app busy");
         assert!(
-            matches!(app.lines.last(), Some(Line_::User(text)) if text == "first"),
+            matches!(app.lines.last(), Some(Line_::User { text, .. }) if text == "first"),
             "the prompt is echoed into the transcript"
         );
 
@@ -11036,7 +11041,7 @@ mod tests {
         assert!(
             app.lines
                 .iter()
-                .any(|line| matches!(line, Line_::User(text) if text == "go left")),
+                .any(|line| matches!(line, Line_::User { text, .. } if text == "go left")),
             "delivered steer missing from the transcript"
         );
         assert_eq!(app.pending_strip_lines(80).len(), 1);
@@ -11073,7 +11078,7 @@ mod tests {
             .lines
             .iter()
             .find_map(|line| match line {
-                Line_::User(text) if text.starts_with("look at this") => Some(text.clone()),
+                Line_::User { text, .. } if text.starts_with("look at this") => Some(text.clone()),
                 _ => None,
             })
             .expect("the steer's row");
@@ -11204,12 +11209,12 @@ mod tests {
         // The adaptive theme is the one whose muted tone *is* the
         // logical one, so "ghosted" is checkable against a constant.
         app.theme = theme::ThemeId::parse("terminal").expect("the adaptive theme");
-        app.push_transcript_line(Line_::User("live words".into()));
+        app.push_transcript_line(Line_::user("live words".into()));
         app.offer_session(Ghost::new(
             "old-session".into(),
             "the last thing".into(),
             "previous session here: the last thing · 2h ago".into(),
-            vec![Line_::User("ghost words".into())],
+            vec![Line_::user("ghost words".into())],
         ));
         assert_eq!(app.status, "ghost of the last thing");
 
@@ -11292,13 +11297,13 @@ mod tests {
     #[test]
     fn a_long_offer_keeps_its_header_and_its_ending_on_screen() {
         let mut app = App::new();
-        app.push_transcript_line(Line_::User("live words".into()));
+        app.push_transcript_line(Line_::user("live words".into()));
         app.offer_session(Ghost::new(
             "old-session".into(),
             "the last thing".into(),
             "previous session here: the last thing".into(),
             (0..200)
-                .map(|turn| Line_::User(format!("ghost turn {turn}")))
+                .map(|turn| Line_::user(format!("ghost turn {turn}")))
                 .collect(),
         ));
 
@@ -11336,13 +11341,13 @@ mod tests {
 
         let mut app = App::new();
         for line in 0..40 {
-            app.push_transcript_line(Line_::User(format!("live line {line}")));
+            app.push_transcript_line(Line_::user(format!("live line {line}")));
         }
         app.offer_session(Ghost::new(
             "old-session".into(),
             "a session".into(),
             header,
-            vec![Line_::User("ghost words".into())],
+            vec![Line_::user("ghost words".into())],
         ));
 
         let mut terminal =
@@ -11380,7 +11385,7 @@ mod tests {
             "old-session".into(),
             "the last thing".into(),
             "previous session here: the last thing · 2h ago".into(),
-            vec![Line_::User("ghost words".into())],
+            vec![Line_::user("ghost words".into())],
         ));
 
         let mut terminal =

@@ -582,7 +582,9 @@ fn restored_session_invocation_view_in(
             // The pictures stay in the log and in this view; only the
             // provider stops seeing them.
             ilar::session::SessionEvent::ImageCutoff { .. } => {}
-            ilar::session::SessionEvent::UserMessage { text, images, .. } => {
+            ilar::session::SessionEvent::UserMessage {
+                text, images, ts, ..
+            } => {
                 match task_notification_display(text) {
                     Some(text) => lines.push(Line_::Task {
                         id: restored_line_id(nested, "note", lines.len()),
@@ -605,7 +607,10 @@ fn restored_session_invocation_view_in(
                             lines.push(if nested {
                                 Line_::Incoming(said)
                             } else {
-                                Line_::User(said)
+                                Line_::User {
+                                    text: said,
+                                    at: Some(ts.with_timezone(&chrono::Local)),
+                                }
                             });
                         }
                     },
@@ -614,6 +619,7 @@ fn restored_session_invocation_view_in(
             ilar::session::SessionEvent::AssistantMessage {
                 id: message_id,
                 content,
+                ts,
                 ..
             } => {
                 let mut tool_run = 0usize;
@@ -631,8 +637,11 @@ fn restored_session_invocation_view_in(
                         // Never appears in assistant content.
                         ilar::session::ContentBlock::Image { .. } => {}
                         ilar::session::ContentBlock::Text { text, .. } => match lines.last_mut() {
-                            Some(Line_::Assistant(current)) => current.push_str(text),
-                            _ => lines.push(Line_::Assistant(text.clone())),
+                            Some(Line_::Assistant { text: current, .. }) => current.push_str(text),
+                            _ => lines.push(Line_::Assistant {
+                                text: text.clone(),
+                                at: Some(ts.with_timezone(&chrono::Local)),
+                            }),
                         },
                         ilar::session::ContentBlock::ReasoningSummary {
                             text,
@@ -953,7 +962,7 @@ fn restore_child_activity(
         // copy of it is dropped. A compacted child leads with its
         // handover summary instead, and the prompt sits behind it.
         let prompt = usize::from(matches!(restored.first(), Some(Line_::System(_))));
-        if matches!(restored.get(prompt), Some(Line_::User(_))) {
+        if matches!(restored.get(prompt), Some(Line_::User { .. })) {
             restored.remove(prompt);
         }
         // A settled child is a finished child: the same digest the
@@ -1284,12 +1293,14 @@ mod tests {
                 cwd: None,
             })
             .unwrap();
+        let asked = chrono::Utc::now() - chrono::Duration::seconds(90);
+        let answered = asked + chrono::Duration::seconds(42);
         session
             .append(ilar::session::SessionEvent::UserMessage {
                 id: new_id(),
                 text: "remember this".into(),
                 images: Vec::new(),
-                ts: chrono::Utc::now(),
+                ts: asked,
             })
             .unwrap();
         let usage = ilar::session::Usage {
@@ -1331,7 +1342,7 @@ mod tests {
                 ],
                 usage,
                 stop_reason: "tool_use".into(),
-                ts: chrono::Utc::now(),
+                ts: answered,
             })
             .unwrap();
         session
@@ -1371,8 +1382,12 @@ mod tests {
         let resumed = store.load(&session_id).unwrap();
         let view = restored_session_view(&resumed);
         assert_eq!(view.latest_usage, Some(usage));
-        assert!(matches!(&view.lines[0], Line_::User(text) if text == "remember this"));
-        assert!(matches!(&view.lines[1], Line_::Assistant(text) if text == "restored answer"));
+        assert!(matches!(&view.lines[0], Line_::User { text, at: Some(at) }
+            if text == "remember this" && *at == asked));
+        assert!(
+            matches!(&view.lines[1], Line_::Assistant { text, at: Some(at) }
+            if text == "restored answer" && *at == answered)
+        );
         // Both kinds of thinking come back, in the order they were
         // written: a model's own words and a provider's summary of
         // them read the same way.
@@ -1561,7 +1576,7 @@ mod tests {
         // thinking that produced it.
         assert!(
             view.lines.iter().any(
-                |line| matches!(line, Line_::Assistant(text) if text == "here is what I think")
+                |line| matches!(line, Line_::Assistant { text, .. } if text == "here is what I think")
             ),
             "{:?}",
             view.lines
@@ -2050,9 +2065,9 @@ mod tests {
         // label belongs to the timeline, not to the event.
         let root = restored_session_invocation_view(reader.events(), None, None, Liveness::Settled);
         assert!(
-            root.lines
-                .iter()
-                .any(|line| matches!(line, Line_::User(text) if text == "also check the picker")),
+            root.lines.iter().any(
+                |line| matches!(line, Line_::User { text, .. } if text == "also check the picker")
+            ),
             "{:?}",
             root.lines
         );
@@ -2188,12 +2203,9 @@ mod tests {
             "{:?}",
             resumed.0
         );
-        assert!(
-            resumed
-                .1
-                .iter()
-                .any(|line| matches!(line, Line_::Assistant(text) if text == "the second half"))
-        );
+        assert!(resumed.1.iter().any(
+            |line| matches!(line, Line_::Assistant { text, .. } if text == "the second half")
+        ));
 
         // And it reaches the screen once opened: a plain tool row draws
         // its result in place of all of this, however far it is opened.
@@ -2340,10 +2352,10 @@ mod tests {
 
         assert!(child_lines.is_some_and(|lines| {
             lines.iter().any(
-                |line| matches!(line, Line_::Assistant(text) if text == "Nested restored answer"),
+                |line| matches!(line, Line_::Assistant { text, .. } if text == "Nested restored answer"),
             ) && !lines
                 .iter()
-                .any(|line| matches!(line, Line_::Assistant(text) if text == "Later answer"))
+                .any(|line| matches!(line, Line_::Assistant { text, .. } if text == "Later answer"))
         }));
     }
 

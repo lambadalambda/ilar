@@ -46,9 +46,9 @@ pub(crate) fn collect_links(lines: &[Line_]) -> Vec<LinkEntry> {
 
 fn collect_from_line(line: &Line_, out: &mut Vec<LinkEntry>) {
     match line {
-        Line_::User(text)
+        Line_::User { text, .. }
         | Line_::Incoming(text)
-        | Line_::Assistant(text)
+        | Line_::Assistant { text, .. }
         | Line_::System(text) => {
             links_in(text, out);
         }
@@ -193,10 +193,10 @@ mod tests {
     #[test]
     fn markdown_links_and_bare_urls_collect_newest_first() {
         let lines = vec![
-            Line_::Assistant(
+            Line_::assistant(
                 "PR opened: [yodlpay/yodl-native-app#444](https://github.com/yodlpay/yodl-native-app/pull/444)".into(),
             ),
-            Line_::User("see https://example.com/docs.".into()),
+            Line_::user("see https://example.com/docs.".into()),
         ];
         let links = collect_links(&lines);
         assert_eq!(
@@ -217,8 +217,8 @@ mod tests {
     #[test]
     fn duplicate_urls_keep_the_newest_occurrence() {
         let lines = vec![
-            Line_::Assistant("[first mention](https://example.com/a)".into()),
-            Line_::Assistant("later: https://example.com/a and https://example.com/b".into()),
+            Line_::assistant("[first mention](https://example.com/a)".into()),
+            Line_::assistant("later: https://example.com/a and https://example.com/b".into()),
         ];
         assert_eq!(
             urls(&lines),
@@ -228,7 +228,7 @@ mod tests {
 
     #[test]
     fn non_http_schemes_are_never_collected() {
-        let lines = vec![Line_::Assistant(
+        let lines = vec![Line_::assistant(
             "[evil](file:///etc/passwd) [also](javascript:alert(1)) ftp://x mailto:a@b https://ok.example".into(),
         )];
         assert_eq!(urls(&lines), vec!["https://ok.example"]);
@@ -256,7 +256,7 @@ mod tests {
 
     #[test]
     fn tool_results_and_nested_children_are_scanned() {
-        let child = Line_::Assistant("nested https://example.com/child".into());
+        let child = Line_::assistant("nested https://example.com/child".into());
         let lines = vec![Line_::Tool {
             id: "t1".into(),
             group_id: "g1".into(),
@@ -317,7 +317,7 @@ mod tests {
 
     #[test]
     fn a_labelled_mention_keeps_its_label_through_a_bare_repost() {
-        let lines = vec![Line_::Assistant(
+        let lines = vec![Line_::assistant(
             "[the PR](https://example.com/pr) … later https://example.com/pr again".into(),
         )];
         assert_eq!(
