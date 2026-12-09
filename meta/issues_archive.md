@@ -524,3 +524,4 @@ installs use ChatGPT OAuth). Fixture tests pass; run
 - [x] [The Svelte renderer](issues/the-svelte-renderer.md)
 - [x] [Svelte web UI — index](issues/svelte-web-ui-index.md)
 - [x] [Several devices follow one session](issues/several-devices-follow-one-session.md)
+- [x] [An OpenRouter provider](issues/an-openrouter-provider.md)

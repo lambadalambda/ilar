@@ -119,7 +119,7 @@ milestones 15–17 stay filed — they come back when the feature does.*
 
 ## Milestone 27 — Catalog
 
-- [ ] [An OpenRouter provider](issues/an-openrouter-provider.md)
+(all complete — see issues_archive.md)
 
 ## Milestone 26 — Sweep 2026-09-23
 
