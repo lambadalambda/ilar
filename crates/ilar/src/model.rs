@@ -541,11 +541,6 @@ static PRICING: &[(&str, &str, ModelPricing)] = &[
     ),
     (
         "opencode",
-        "muse-ember-1.1-free",
-        pricing!(0.0, 0.0, Some(0.0), None),
-    ),
-    (
-        "opencode",
         "mistral-large-4",
         pricing!(0.68, 2.09, Some(0.07), None),
     ),
@@ -1206,24 +1201,11 @@ static CATALOG: &[ModelInfo] = &[
     .vision()
     .reasoning(EFFORT_MINIMAL_TO_MAX)
     .message_phase(),
-    // Muse Ember (2026-12-09): 1.0 emits commentary phases in a live Zen
-    // probe. APPROXIMATION: 1.1 Free hit the account free limit, so it
-    // takes 1.0's phase flag. Is that true for 1.1?
+    // Muse Ember 1.0 (2026-12-09) emits commentary phases in a live Zen probe.
     model!(
         "opencode",
         "muse-ember-1.0",
         "Muse Ember 1.0",
-        1_048_576,
-        270_000,
-        OpenCodeResponses
-    )
-    .vision()
-    .reasoning(EFFORT_MINIMAL_TO_MAX)
-    .message_phase(),
-    model!(
-        "opencode",
-        "muse-ember-1.1-free",
-        "Muse Ember 1.1 Free",
         1_048_576,
         270_000,
         OpenCodeResponses
@@ -2822,25 +2804,17 @@ mod tests {
                 Responses,
                 &["minimal", "low", "medium", "high", "xhigh", "max"],
             ),
-            (
-                "opencode/muse-ember-1.1-free",
-                "Muse Ember 1.1 Free",
-                1_048_576,
-                778_576,
-                270_000,
-                true,
-                Responses,
-                &["minimal", "low", "medium", "high", "xhigh", "max"],
-            ),
         ];
         for id in [
+            // Zen refuses API keys for it: "Free models work in OpenCode".
+            "opencode/muse-ember-1.1-free",
             "opencode-go/hungerg-free",
             "opencode-go/step-5-preview",
             "opencode-go/step-5-preview-free",
         ] {
             assert!(find(id).is_none(), "{id} is retired");
         }
-        assert_eq!(rows.len(), 15);
+        assert_eq!(rows.len(), 14);
         for &(id, name, context, input, output, vision, wire, efforts) in rows {
             let row = find(id).unwrap_or_else(|| panic!("{id} is cataloged"));
             assert_eq!(
