@@ -2412,6 +2412,16 @@ async fn run_turn_steps(
                         .and_then(|stop_reason| acc.validate_terminal(stop_reason).err())
                 });
 
+            if !received_response
+                && !aborted
+                && errored
+                    .as_deref()
+                    .is_some_and(|message| media.recover(message))
+            {
+                // Repeat just this provider request, never the completed tools.
+                continue;
+            }
+
             // Which budget the failure draws on: a rate limit its own,
             // anything else transient the generic one. `None` when the
             // budget is spent or the failure is not retryable at all.

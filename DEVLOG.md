@@ -252,6 +252,8 @@ and sound clips. The original video stays local. The session log keeps the
 calls and text, not the recordings. Read the file again on a later turn.
 The ChatGPT route rejected `video_read`. Use a function tool there and
 return timestamped images without sound. API keys keep the native tool.
+If a provider rejects the video tool or audio input with HTTP 400, retry
+that request without the rejected media. Do not run completed tools again.
 
 Added `openai/gpt-6.3-astra` for API keys and ChatGPT sign-in. The
 [OpenAI announcement](https://openai.com/index/introducing-gpt-6-3-astra/)

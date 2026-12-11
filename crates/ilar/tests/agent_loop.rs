@@ -1990,6 +1990,60 @@ async fn transient_provider_retry_limit_returns_the_last_error() {
 }
 
 #[tokio::test]
+async fn rejected_video_continues_after_completed_tools() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("clip.mp4"), b"\0\0\0\x18ftypisom").unwrap();
+    let (store, id) = temp_session_on("build", "openai/gpt-6.3-astra");
+    let provider = MockProvider::new(vec![
+        vec![
+            ProviderEvent::ToolCallStarted {
+                id: "clip".into(),
+                name: "read".into(),
+                item_id: None,
+            },
+            ProviderEvent::ToolCallCompleted {
+                id: "clip".into(),
+                name: "read".into(),
+                input: serde_json::json!({"path":"clip.mp4"}),
+            },
+            ProviderEvent::TurnComplete {
+                stop_reason: StopReason::ToolUse,
+                usage: Default::default(),
+            },
+        ],
+        vec![ProviderEvent::Error(
+            r#"HTTP 400 Bad Request: {"detail":"Unsupported tool type: video_read"}"#.into(),
+        )],
+        vec![
+            ProviderEvent::TextDelta("continued".into()),
+            ProviderEvent::TurnComplete {
+                stop_reason: StopReason::EndTurn,
+                usage: Default::default(),
+            },
+        ],
+    ]);
+    run_turn(
+        &provider,
+        &ToolRegistry::read_only(),
+        &store,
+        &id,
+        "watch",
+        &[],
+        None,
+        LoopConfig::default(),
+        events_channel().0,
+        CancellationToken::new(),
+        ToolContext::root(dir.path().to_owned()),
+        None,
+    )
+    .await
+    .unwrap();
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(requests[1].messages, requests[2].messages);
+}
+
+#[tokio::test]
 async fn permanent_provider_errors_are_not_retried() {
     let (store, session_id) = temp_session("build");
     let provider = MockProvider::new(vec![vec![ProviderEvent::Error("invalid request".into())]]);

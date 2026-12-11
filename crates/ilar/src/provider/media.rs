@@ -95,9 +95,41 @@ pub(crate) fn read(path: &Path) -> Option<ToolOutput> {
 pub struct TurnMedia {
     attachments: HashMap<String, Attachment>,
     bytes: usize,
+    omit_video: bool,
+    omit_audio: bool,
 }
 
 impl TurnMedia {
+    /// Only retry when we can change the rejected request. Each fallback
+    /// applies once and stays in effect for the rest of the turn.
+    pub(crate) fn recover(&mut self, error: &str) -> bool {
+        let Some(detail) = error.strip_prefix("HTTP 400 ") else {
+            return false;
+        };
+        let detail = detail.to_ascii_lowercase();
+        if !self.omit_video
+            && (detail.contains("video_read") || detail.contains("input_video_reference"))
+            && self
+                .attachments
+                .values()
+                .any(|a| matches!(a, Attachment::Video(_)))
+        {
+            self.omit_video = true;
+            return true;
+        }
+        if !self.omit_audio
+            && (detail.contains("input_audio") || detail.contains("audio_too_large"))
+            && self
+                .attachments
+                .values()
+                .any(|a| matches!(a, Attachment::Audio(_)))
+        {
+            self.omit_audio = true;
+            return true;
+        }
+        false
+    }
+
     pub(crate) fn collect(&mut self, id: &str, output: &mut ToolOutput) {
         let Some(attachment) = output.media.take() else {
             return;
@@ -123,7 +155,7 @@ impl TurnMedia {
         (!videos.is_empty()).then(|| Arc::new(VideoTool(videos)) as Arc<dyn Tool>)
     }
 
-    pub(super) fn apply(&self, body: &mut Value, chatgpt: bool) {
+    pub(super) fn apply(&self, body: &mut Value, frames_only: bool) {
         let mut videos = std::collections::HashSet::new();
         let mut expired = std::collections::HashSet::new();
         let mut calls = HashMap::new();
@@ -138,7 +170,7 @@ impl TurnMedia {
                 && let Some(kind @ ("video_read_call" | "video_metadata_call")) =
                     call["type"].as_str()
             {
-                if chatgpt
+                if frames_only
                     || !call["video_id"]
                         .as_str()
                         .is_some_and(|v| videos.contains(v))
@@ -154,13 +186,22 @@ impl TurnMedia {
                     continue;
                 }
                 match self.attachments.get(&id) {
-                    Some(Attachment::Video(_)) if chatgpt => {
+                    Some(Attachment::Audio(_)) if self.omit_audio => {
+                        item["output"] =
+                            json!("The provider rejected audio. Continue without the recording.");
+                    }
+                    Some(Attachment::Video(_) | Attachment::Segment(_)) if self.omit_video => {
+                        item["output"] = json!(
+                            "The provider rejected video. Continue without it or read still images instead."
+                        );
+                    }
+                    Some(Attachment::Video(_)) if frames_only => {
                         videos.insert(id.clone());
                         item["output"] = json!(format!(
                             "Video attached. Use video_read with video_id {id} for metadata or timestamped frames. No soundtrack on this route."
                         ));
                     }
-                    Some(Attachment::Segment(segment)) if chatgpt => {
+                    Some(Attachment::Segment(segment)) if frames_only => {
                         item["output"] = frame_output(segment);
                     }
                     Some(a @ (Attachment::Audio(_) | Attachment::Video(_))) => {
@@ -192,7 +233,7 @@ impl TurnMedia {
         }
         body["input"] = Value::Array(items);
         if !videos.is_empty() {
-            body["tools"].as_array_mut().unwrap().push(if chatgpt {
+            body["tools"].as_array_mut().unwrap().push(if frames_only {
                 frame_tool()
             } else {
                 json!({"type":"video_read","execution":"client"})
@@ -231,6 +272,29 @@ fn frame_output(segment: &Value) -> Value {
             })
             .collect(),
     )
+}
+
+#[test]
+fn video_rejection_removes_the_tool_and_attachment_once() {
+    let mut media = TurnMedia::default();
+    media
+        .attachments
+        .insert("movie".into(), Attachment::Video("private".into()));
+    let error = "HTTP 400 Bad Request: Unsupported tool type: video_read";
+    assert!(media.recover(error));
+    assert!(!media.recover(error));
+    for frames_only in [true, false] {
+        let mut body = json!({"tools":[],"input":[{"type":"function_call_output","call_id":"movie","output":"video"}]});
+        media.apply(&mut body, frames_only);
+        assert_eq!(body["tools"], json!([]));
+        assert_eq!(body["input"].as_array().unwrap().len(), 1);
+        assert!(
+            body["input"][0]["output"]
+                .as_str()
+                .unwrap()
+                .contains("rejected")
+        );
+    }
 }
 
 #[test]
