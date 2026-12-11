@@ -105,6 +105,12 @@ static PRICING: &[(&str, &str, ModelPricing)] = &[
         "gemini-4-neon",
         pricing!(3.0, 15.0, Some(0.15), None),
     ),
+    // GPT-6.3 Astra (2026-12-11), models.dev and OpenAI: base tier only.
+    (
+        "openai",
+        "gpt-6.3-astra",
+        pricing!(8.0, 40.0, Some(0.4), Some(10.0)),
+    ),
     // GPT-6.2 (2026-11-17), models.dev and OpenAI: base tier only.
     (
         "openai",
@@ -1350,6 +1356,21 @@ static CATALOG: &[ModelInfo] = &[
         OpenCodeChat
     )
     .vision(),
+    // GPT-6.3 Astra (2026-12-11): API and ChatGPT/Codex. Keep the
+    // 272k working window below the higher long-context price tier.
+    // APPROXIMATION: phase replay follows GPT-6.2; not yet live-probed.
+    model!(
+        "openai",
+        "gpt-6.3-astra",
+        "GPT-6.3 Astra",
+        272_000,
+        128_000,
+        OpenAiBoth
+    )
+    .input(272_000)
+    .vision()
+    .reasoning(EFFORT_LOW_TO_MAX)
+    .message_phase(),
     // GPT-6.2 Astra and Sol (2026-11-17): API and ChatGPT/Codex.
     // models.dev gives both 1.05M context, 922k input, 128k output and
     // low through max effort. Keep the working window at the 272k
@@ -3494,6 +3515,20 @@ mod tests {
     fn codex_spark_is_not_offered_to_a_chatgpt_login() {
         let row = find("openai/gpt-5.3-codex-spark").unwrap();
         assert_eq!(row.access, ModelAccess::OpenAi);
+    }
+
+    #[test]
+    fn gpt_6_3_astra_is_available_on_openai_api_and_chatgpt() {
+        let key = "openai/gpt-6.3-astra";
+        let row = find(key).expect("GPT-6.3 Astra is cataloged");
+        assert_eq!(row.access, ModelAccess::OpenAiBoth);
+        let rungs: Vec<_> = row.variants().iter().map(|v| v.id).collect();
+        assert_eq!(rungs, ["low", "medium", "high", "xhigh", "max"]);
+        let p = pricing_for(key).expect("GPT-6.3 Astra is priced");
+        assert_eq!(
+            (p.input, p.output, p.cache_read, p.cache_write),
+            (8.0, 40.0, Some(0.4), Some(10.0))
+        );
     }
 
     #[test]

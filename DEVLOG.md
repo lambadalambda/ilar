@@ -240,6 +240,15 @@ Focused tests, formatting, and Clippy passed. A live Zen smoke test replayed
 Neon's tool signature with a simulated result and received the final answer.
 The workspace run hit macOS sandbox and file-worker failures in this runner.
 
+## GPT-6.3 Astra
+
+Added `openai/gpt-6.3-astra` for API keys and ChatGPT sign-in. The
+[OpenAI announcement](https://openai.com/index/introducing-gpt-6-3-astra/)
+confirms both routes. [models.dev](https://models.dev/api.json) lists five
+reasoning levels (low through max), a 128k output limit, and a higher rate
+above 272k. ilar uses the same 272k working window as GPT-6.2 Astra. Zen,
+Fast mode, and native audio and video inputs are not part of this addition.
+
 ## GPT-6.2 Astra and Sol
 
 Added both models for OpenAI API/ChatGPT and OpenCode Zen. OpenAI's
