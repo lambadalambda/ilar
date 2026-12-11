@@ -367,10 +367,10 @@ impl Provider for OpenAIProvider {
         media: &super::media::TurnMedia,
     ) -> anyhow::Result<EventStream> {
         let mut body = self.wire_body(&req)?;
-        if super::media::supported(&req.model) {
-            media.apply(&mut body);
-        }
         let is_chatgpt = matches!(self.auth, Auth::ChatGpt { .. });
+        if super::media::supported(&req.model) {
+            media.apply(&mut body, is_chatgpt);
+        }
         if self.stateless
             && let Some(object) = body.as_object_mut()
         {
@@ -895,6 +895,15 @@ impl TransportEventMapper for EventMapper {
                 let args = required_str(&value, "arguments", "OpenAI completed arguments")?;
                 let input = self.core.parse_tool_input(args)?;
                 self.completed_inputs.insert(item_id.into(), input.clone());
+                // Function calls cannot request native video operations.
+                let input = if name == super::media::VIDEO_TOOL
+                    && (!matches!(input["operation"].as_str(), Some("metadata" | "frames"))
+                        || input.get("execution").is_some())
+                {
+                    serde_json::Value::Null
+                } else {
+                    input
+                };
                 vec![ProviderEvent::ToolCallCompleted { id, name, input }]
             }
             "response.completed" | "response.incomplete" => {

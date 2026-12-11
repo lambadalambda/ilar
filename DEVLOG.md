@@ -250,7 +250,8 @@ uses `input_video_reference` and the native `video_read` tool. On Astra 6.3,
 For video, ffprobe and ffmpeg extract only the requested metadata, frames
 and sound clips. The original video stays local. The session log keeps the
 calls and text, not the recordings. Read the file again on a later turn.
-The API docs do not confirm what ilar's ChatGPT sign-in endpoint accepts.
+The ChatGPT route rejected `video_read`. Use a function tool there and
+return timestamped images without sound. API keys keep the native tool.
 
 Added `openai/gpt-6.3-astra` for API keys and ChatGPT sign-in. The
 [OpenAI announcement](https://openai.com/index/introducing-gpt-6-3-astra/)

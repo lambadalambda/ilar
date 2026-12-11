@@ -1,5 +1,6 @@
 # Completed issues
 
+- [x] [Use video through ChatGPT sign-in](issues/chatgpt-video.md)
 - [x] [Read audio and video with Astra 6.3](issues/astra-media.md)
 
 - [x] [Let gateway agents update their Delta Chat profile](issues/deltachat-profile-tool.md)

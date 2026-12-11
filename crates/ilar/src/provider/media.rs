@@ -123,7 +123,7 @@ impl TurnMedia {
         (!videos.is_empty()).then(|| Arc::new(VideoTool(videos)) as Arc<dyn Tool>)
     }
 
-    pub(super) fn apply(&self, body: &mut Value) {
+    pub(super) fn apply(&self, body: &mut Value, chatgpt: bool) {
         let mut videos = std::collections::HashSet::new();
         let mut expired = std::collections::HashSet::new();
         let mut calls = HashMap::new();
@@ -134,12 +134,14 @@ impl TurnMedia {
                 && item["name"] == VIDEO_TOOL
                 && let Ok(mut call) =
                     serde_json::from_str::<Value>(item["arguments"].as_str().unwrap_or_default())
+                && call.get("execution").is_some()
                 && let Some(kind @ ("video_read_call" | "video_metadata_call")) =
                     call["type"].as_str()
             {
-                if !call["video_id"]
-                    .as_str()
-                    .is_some_and(|v| videos.contains(v))
+                if chatgpt
+                    || !call["video_id"]
+                        .as_str()
+                        .is_some_and(|v| videos.contains(v))
                 {
                     expired.insert(id);
                     continue;
@@ -152,6 +154,15 @@ impl TurnMedia {
                     continue;
                 }
                 match self.attachments.get(&id) {
+                    Some(Attachment::Video(_)) if chatgpt => {
+                        videos.insert(id.clone());
+                        item["output"] = json!(format!(
+                            "Video attached. Use video_read with video_id {id} for metadata or timestamped frames. No soundtrack on this route."
+                        ));
+                    }
+                    Some(Attachment::Segment(segment)) if chatgpt => {
+                        item["output"] = frame_output(segment);
+                    }
                     Some(a @ (Attachment::Audio(_) | Attachment::Video(_))) => {
                         let part = match a {
                             Attachment::Audio(url) => json!({"type":"input_audio","audio_url":url}),
@@ -181,12 +192,70 @@ impl TurnMedia {
         }
         body["input"] = Value::Array(items);
         if !videos.is_empty() {
-            body["tools"]
-                .as_array_mut()
-                .unwrap()
-                .push(json!({"type":"video_read","execution":"client"}));
+            body["tools"].as_array_mut().unwrap().push(if chatgpt {
+                frame_tool()
+            } else {
+                json!({"type":"video_read","execution":"client"})
+            });
         }
     }
+}
+
+// ChatGPT rejects the native tool. Use ordinary image results instead.
+fn frame_tool() -> Value {
+    json!({"type":"function","name":VIDEO_TOOL,"strict":false,
+    "description":"Read video metadata or sample up to 24 frames per call. No audio. Times in seconds.",
+    "parameters":{"type":"object","required":["video_id","operation"],"properties":{
+        "video_id":{"type":"string"},"operation":{"type":"string","enum":["metadata","frames"]},
+        "start_seconds":{"type":"number","minimum":0},"end_seconds":{"type":"number","minimum":0},
+        "fps":{"type":"number","minimum":0.01,"maximum":60}
+    }}})
+}
+
+fn frame_output(segment: &Value) -> Value {
+    let Some(frames) = segment["frames"].as_array() else {
+        return if segment.get("audio").is_some() {
+            json!("No soundtrack on this route.")
+        } else {
+            Value::String(segment.to_string())
+        };
+    };
+    Value::Array(
+        frames
+            .iter()
+            .flat_map(|f| {
+                [
+                    json!({"type":"input_text","text":format!("{} s", f["timestamp_seconds"])}),
+                    json!({"type":"input_image","image_url":f["image_url"]}),
+                ]
+            })
+            .collect(),
+    )
+}
+
+#[test]
+fn chatgpt_uses_a_function_and_timestamped_images() {
+    let mut media = TurnMedia::default();
+    media
+        .attachments
+        .insert("movie".into(), Attachment::Video("private".into()));
+    media.attachments.insert(
+        "segment".into(),
+        Attachment::Segment(
+            json!({"frames":[{"timestamp_seconds":2.5,"image_url":"data:image/jpeg;base64,abcd"}]}),
+        ),
+    );
+    let mut body = json!({"tools":[],"input":[
+        {"type":"function_call_output","call_id":"movie","output":"video"},
+        {"type":"function_call","name":"video_read","call_id":"segment","arguments":"{\"video_id\":\"movie\"}"},
+        {"type":"function_call_output","call_id":"segment","output":"ok"}
+    ]});
+    media.apply(&mut body, true);
+    assert_eq!(body["tools"][0]["type"], "function");
+    assert!(!body.to_string().contains("input_video_reference"));
+    let parts = &body["input"][2]["output"];
+    assert_eq!(parts[0]["text"], "2.5 s");
+    assert_eq!(parts[1]["type"], "input_image");
 }
 
 #[test]
@@ -210,10 +279,10 @@ fn replay_sends_audio_and_metadata_but_not_the_original_video() {
         {"type":"function_call_output","call_id":"meta"}
     ]});
     let mut expired = body.clone();
-    TurnMedia::default().apply(&mut expired);
+    TurnMedia::default().apply(&mut expired, false);
     assert!(!expired.to_string().contains("video_metadata_call"));
     assert_eq!(expired["input"].as_array().unwrap().len(), 2);
-    media.apply(&mut body);
+    media.apply(&mut body, false);
     assert!(!body.to_string().contains("private"));
     assert_eq!(body["tools"][0]["execution"], "client");
     let input = &body["input"];
@@ -243,7 +312,23 @@ impl Tool for VideoTool {
     fn workspace_access(&self) -> WorkspaceAccess {
         WorkspaceAccess::None
     }
-    fn run(&self, input: Value, ctx: ToolContext) -> ToolFuture {
+    fn run(&self, mut input: Value, ctx: ToolContext) -> ToolFuture {
+        match input["operation"].as_str() {
+            Some("metadata") => input["type"] = json!("video_metadata_call"),
+            Some("frames") => {
+                let start = input["start_seconds"].as_f64().unwrap_or(0.);
+                let fps = input["fps"].as_f64().unwrap_or(1.).clamp(0.01, 60.);
+                let end = input["end_seconds"].as_f64().unwrap_or(start + 12. / fps);
+                if (end - start) * fps > 24. {
+                    return Box::pin(async { ToolOutput::error("Request at most 24 frames.") });
+                }
+                input["type"] = json!("video_read_call");
+                input["end_seconds"] = json!(end);
+                input["modalities"] = json!(["frames"]);
+                input["frames"] = json!({"fps":fps});
+            }
+            _ => {}
+        }
         let data = input["video_id"]
             .as_str()
             .and_then(|id| self.0.get(id))
