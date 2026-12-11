@@ -2627,6 +2627,7 @@ async fn stall_watchdog_fires_on_silent_child() {
                 cancel: tokio_util::sync::CancellationToken::new(),
                 output_tail: None,
                 vision: false,
+                media: false,
                 seen_files: ilar::tools::SeenFiles::default(),
                 spill_dir: None,
                 heartbeat: None,

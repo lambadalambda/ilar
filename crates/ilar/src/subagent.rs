@@ -1463,6 +1463,7 @@ impl SubagentSpawner {
             // from the child session's own model, which is the one that
             // will be looking at whatever its tools return.
             vision: false,
+            media: false,
             // Empty, not the parent's: the child model has seen nothing
             // of the workspace, so its first edit reads the file itself.
             seen_files: crate::tools::SeenFiles::default(),
@@ -2431,6 +2432,7 @@ your response with a one-line status, not an answer; the task keeps running eith
                     // Set by the turn below from the notified session's
                     // own model.
                     vision: false,
+                    media: false,
                     // A routed notification is a fresh view of the
                     // session: nothing has been read on this context yet.
                     seen_files: crate::tools::SeenFiles::default(),

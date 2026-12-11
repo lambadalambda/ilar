@@ -1907,7 +1907,14 @@ async fn run_turn_steps(
     *started = Some(std::time::Instant::now());
     events.publish(LoopEvent::TurnStarted, &cancel).await;
 
-    let tools = registry.definitions();
+    let mut tools = registry.definitions();
+    let mut media = crate::provider::media::TurnMedia::default();
+    tool_ctx.media = crate::provider::media::supported(&model);
+    if tool_ctx.media
+        && let Some(read) = tools.iter_mut().find(|tool| tool.name == "read")
+    {
+        read.description.push_str(" Read local WAV, MP3, M4A, OGG audio or MP4, MOV, WebM, MKV video (up to 10 MiB) to listen or watch. Read again on a later turn to regain access.");
+    }
 
     // Providers reject on input size, not the whole window, so the
     // threshold is measured against the input cap.
@@ -2153,7 +2160,9 @@ async fn run_turn_steps(
         let mut provider_retries = 0;
         let mut rate_limit_retries = 0;
         let (acc, aborted, errored, retryable_error, rate_limited, received_response) = loop {
-            let mut stream = provider.as_provider().stream(request.clone())?;
+            let mut stream = provider
+                .as_provider()
+                .stream_with_media(request.clone(), &media)?;
             let mut acc = StepAccumulator::for_model(&request.model);
             let mut aborted = false;
             let mut errored: Option<String> = None;
@@ -2929,9 +2938,15 @@ async fn run_turn_steps(
         // registry holds. A tool it was not shown must not appear in
         // the "this session has" list of a refusal.
         let known_tools = registry.published_tool_names();
+        let video_tool = media.video_tool();
         let execution = execute_calls_observed(
             calls,
-            |name| registry.get(name),
+            |name| {
+                video_tool
+                    .clone()
+                    .filter(|tool| tool.name() == name)
+                    .or_else(|| registry.get(name))
+            },
             known_tools,
             call_ctx,
             cancel.clone(),
@@ -2996,6 +3011,7 @@ async fn run_turn_steps(
                 output.is_error = true;
                 output.discard_session_state();
             }
+            media.collect(&outcome.id, &mut output);
             let is_error = output.is_error;
             let child_session_id = output.child_session_id().map(str::to_string);
             let state = output.session_state().cloned();

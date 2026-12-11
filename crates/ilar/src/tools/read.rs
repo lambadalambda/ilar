@@ -36,6 +36,20 @@ const MAX_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
 
 pub struct ReadTool;
 
+#[cfg(test)]
+#[tokio::test]
+async fn astra_reads_audio_without_printing_the_payload() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("sample.wav"), b"RIFF\0\0\0\0WAVEdata").unwrap();
+    let mut ctx = ToolContext::root(dir.path().to_owned());
+    ctx.media = true;
+    let output = ReadTool
+        .run(serde_json::json!({"path":"sample.wav"}), ctx)
+        .await;
+    assert!(output.media.is_some());
+    assert!(!output.content.contains("base64"));
+}
+
 #[derive(Deserialize)]
 struct Input {
     path: String,
@@ -102,6 +116,11 @@ impl Tool for ReadTool {
             let vision = ctx.vision;
             let seen_files = ctx.seen_files.clone();
             match super::blocking_scan(move |cancelled| {
+                if ctx.media
+                    && let Some(output) = crate::provider::media::read(&path)
+                {
+                    return output;
+                }
                 read_window(
                     &path,
                     &input.path,

@@ -22,6 +22,7 @@ struct Request {
     input: Value,
     cwd: PathBuf,
     vision: bool,
+    media: bool,
     withheld: Vec<PathBuf>,
     seen: SeenFilesTransfer,
 }
@@ -31,6 +32,7 @@ struct Response {
     content: String,
     is_error: bool,
     images: Vec<ImageContent>,
+    media: Option<Box<crate::provider::media::Attachment>>,
     updates: SeenFilesTransfer,
 }
 
@@ -130,6 +132,7 @@ async fn run_at(
         input,
         cwd: ctx.cwd.clone(),
         vision: ctx.vision,
+        media: ctx.media,
         withheld: ctx.withheld.to_vec(),
         seen: ctx.seen_files.snapshot(),
     };
@@ -186,6 +189,7 @@ async fn run_at(
         seen.merge_updates(response.updates);
         let mut output = ToolOutput::text(response.content).with_images(response.images);
         output.is_error = response.is_error;
+        output.media = response.media;
         Ok(output)
     });
     let result = task.await.context("file worker supervisor failed")?;
@@ -242,6 +246,7 @@ async fn execute(request: Request) -> anyhow::Result<Response> {
     let tool = file_tool(&request.tool)?;
     let mut ctx = ToolContext::try_root(request.cwd)?;
     ctx.vision = request.vision;
+    ctx.media = request.media;
     ctx.withheld = request.withheld.into();
     ctx.seen_files = SeenFiles::from_snapshot(request.seen);
     // Default context has no secrets, sandbox, approval channel or spill_dir.
@@ -254,6 +259,7 @@ async fn execute(request: Request) -> anyhow::Result<Response> {
         content: output.content.clone(),
         is_error: output.is_error,
         images: output.images().to_vec(),
+        media: output.media,
         updates: ctx.seen_files.updates(),
     })
 }
@@ -324,6 +330,7 @@ mod tests {
             content: "image".into(),
             is_error: true,
             images: vec![image.clone()],
+            media: None,
             updates: SeenFiles::default().updates(),
         };
         let decoded: super::Response =
@@ -343,6 +350,7 @@ mod tests {
             input,
             cwd: dir.path().to_owned(),
             vision: false,
+            media: false,
             withheld: vec![],
             seen: parent.snapshot(),
         };
@@ -372,6 +380,7 @@ mod tests {
             input: serde_json::json!({"path": path}),
             cwd: dir.path().to_owned(),
             vision: false,
+            media: false,
             withheld: vec![path],
             seen: SeenFiles::default().snapshot(),
         })
@@ -385,6 +394,7 @@ mod tests {
                 input: serde_json::json!({"path": "x", "sandbox": null}),
                 cwd: dir.path().to_owned(),
                 vision: false,
+                media: false,
                 withheld: vec![],
                 seen: SeenFiles::default().snapshot(),
             })

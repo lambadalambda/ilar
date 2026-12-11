@@ -4,10 +4,12 @@ mod error_body;
 mod event;
 mod gemini;
 mod mapper;
+pub mod media;
 mod mock;
 mod request;
 mod sse;
 mod transport;
+mod video;
 
 pub mod anthropic;
 pub mod chat;
@@ -46,6 +48,14 @@ pub type EventStream = Pin<Box<dyn Stream<Item = ProviderEvent> + Send>>;
 /// enough — a quiet connection can linger).
 pub trait Provider: Send + Sync {
     fn stream(&self, req: Request) -> anyhow::Result<EventStream>;
+
+    fn stream_with_media(
+        &self,
+        req: Request,
+        _media: &media::TurnMedia,
+    ) -> anyhow::Result<EventStream> {
+        self.stream(req)
+    }
 
     /// Wire-protocol prefix accepted by this provider. Prefix-neutral test
     /// and adapter providers may leave this unspecified.

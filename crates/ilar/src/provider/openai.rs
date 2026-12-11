@@ -358,7 +358,18 @@ impl Provider for OpenAIProvider {
     }
 
     fn stream(&self, req: Request) -> anyhow::Result<EventStream> {
+        self.stream_with_media(req, &super::media::TurnMedia::default())
+    }
+
+    fn stream_with_media(
+        &self,
+        req: Request,
+        media: &super::media::TurnMedia,
+    ) -> anyhow::Result<EventStream> {
         let mut body = self.wire_body(&req)?;
+        if super::media::supported(&req.model) {
+            media.apply(&mut body);
+        }
         let is_chatgpt = matches!(self.auth, Auth::ChatGpt { .. });
         if self.stateless
             && let Some(object) = body.as_object_mut()
@@ -730,7 +741,33 @@ impl TransportEventMapper for EventMapper {
                     .filter(|item| item.is_object())
                     .ok_or_else(|| "missing OpenAI completed output item".to_string())?;
                 let item_type = required_str(item, "type", "OpenAI completed item type")?;
-                if item_type == "reasoning" {
+                if matches!(item_type, "video_metadata_call" | "video_read_call") {
+                    let id = required_str(item, "call_id", "video call id")?.to_owned();
+                    let key = required_str(item, "id", "video item id")?.to_owned();
+                    if self.core.has_key(&key)
+                        || self.core.has_id(&id)
+                        || item["execution"] != "client"
+                        || (item_type == "video_read_call" && item["status"] != "completed")
+                    {
+                        return Err("invalid or duplicate OpenAI video call".into());
+                    }
+                    let name = super::media::VIDEO_TOOL.to_owned();
+                    self.core
+                        .start(key.clone(), self.core.len(), id.clone(), name.clone());
+                    self.core.complete_call(&key);
+                    vec![
+                        ProviderEvent::ToolCallStarted {
+                            id: id.clone(),
+                            name: name.clone(),
+                            item_id: Some(key),
+                        },
+                        ProviderEvent::ToolCallCompleted {
+                            id,
+                            name,
+                            input: item.clone(),
+                        },
+                    ]
+                } else if item_type == "reasoning" {
                     let item_id = required_str(item, "id", "OpenAI completed reasoning item id")?;
                     if !self.completed_items.insert(item_id.into()) {
                         return Err(format!(
@@ -959,6 +996,21 @@ fn required_u64(value: &serde_json::Value, field: &str, label: &str) -> Result<u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn video_call_keeps_the_native_item_and_requests_another_step() {
+        use serde_json::json;
+        let mut mapper = EventMapper::default();
+        let item = json!({"type":"video_read_call","id":"vrc_1","call_id":"call_1","execution":"client","status":"completed","video_id":"movie","compression":0.05});
+        let events = mapper
+            .map(&json!({"type":"response.output_item.done","item":item}).to_string())
+            .unwrap();
+        assert!(matches!(&events[1],ProviderEvent::ToolCallCompleted {input,..} if input==&item));
+        let end = mapper
+            .map(r#"{"type":"response.completed","response":{}}"#)
+            .unwrap();
+        assert_eq!(end[0].stop_reason(), Some(StopReason::ToolUse));
+    }
 
     #[test]
     fn tool_wire_explicitly_preserves_optional_arguments() {

@@ -242,6 +242,16 @@ The workspace run hit macOS sandbox and file-worker failures in this runner.
 
 ## GPT-6.3 Astra
 
+[Audio](https://developers.openai.com/api/docs/guides/audio-understanding)
+is a Responses `input_audio` part (inline data URL or file ID).
+[Video](https://developers.openai.com/api/docs/guides/tools-video-understanding)
+uses `input_video_reference` and the native `video_read` tool. On Astra 6.3,
+`read` takes a snapshot of a recording up to 10 MiB. It sends audio inline.
+For video, ffprobe and ffmpeg extract only the requested metadata, frames
+and sound clips. The original video stays local. The session log keeps the
+calls and text, not the recordings. Read the file again on a later turn.
+The API docs do not confirm what ilar's ChatGPT sign-in endpoint accepts.
+
 Added `openai/gpt-6.3-astra` for API keys and ChatGPT sign-in. The
 [OpenAI announcement](https://openai.com/index/introducing-gpt-6-3-astra/)
 confirms both routes. [models.dev](https://models.dev/api.json) lists five

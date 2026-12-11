@@ -1,0 +1,274 @@
+//! Only the current turn owns media bytes. Never reopen a path from a transcript
+//! or a model-generated video ID. Even sandbox reads supply a bounded snapshot.
+use crate::tools::{Tool, ToolConcurrency, ToolContext, ToolFuture, ToolOutput, WorkspaceAccess};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    io::{Read, Write},
+    path::Path,
+    sync::Arc,
+};
+
+pub(super) const VIDEO_TOOL: &str = "video_read";
+pub(crate) const BUDGET: usize = 48 << 20;
+pub(crate) fn supported(model: &str) -> bool {
+    model == "openai/gpt-6.3-astra"
+}
+const FILE_LIMIT: u64 = 10 << 20;
+
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
+pub(crate) enum Attachment {
+    Audio(String),
+    Video(String),
+    Segment(Value),
+}
+
+impl Attachment {
+    pub(crate) fn size(&self) -> usize {
+        match self {
+            Self::Audio(s) | Self::Video(s) => s.len(),
+            Self::Segment(v) => {
+                v["frames"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|f| f["image_url"].as_str())
+                    .map(str::len)
+                    .sum::<usize>()
+                    + v["audio"]["audio_url"].as_str().map_or(0, str::len)
+            }
+        }
+    }
+}
+
+pub(crate) fn read(path: &Path) -> Option<ToolOutput> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    let mime = match ext.as_str() {
+        "wav" => Some("audio/wav"),
+        "mp3" => Some("audio/mpeg"),
+        "m4a" => Some("audio/mp4"),
+        "ogg" => Some("audio/ogg"),
+        "mp4" | "mov" | "mkv" | "webm" => None,
+        _ => return None,
+    };
+    let file = std::fs::File::open(path).ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    if metadata.len() > FILE_LIMIT
+        || file.take(FILE_LIMIT + 1).read_to_end(&mut bytes).ok()? > FILE_LIMIT as usize
+    {
+        return Some(ToolOutput::error(
+            "Media exceeds 10 MiB. Trim the recording first.",
+        ));
+    }
+    let valid = match ext.as_str() {
+        "wav" => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WAVE"),
+        "mp3" => {
+            bytes.starts_with(b"ID3") || matches!(bytes.as_slice(), [0xff,b,..] if b&0xe0==0xe0)
+        }
+        "ogg" => bytes.starts_with(b"OggS"),
+        "mkv" | "webm" => bytes.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]),
+        _ => matches!(bytes.get(4..8), Some(b"ftyp" | b"moov" | b"mdat" | b"wide")),
+    };
+    if !valid {
+        return None;
+    }
+    let (kind, attachment) = if let Some(mime) = mime {
+        (
+            "audio",
+            Attachment::Audio(format!("data:{mime};base64,{}", STANDARD.encode(bytes))),
+        )
+    } else {
+        ("video", Attachment::Video(STANDARD.encode(bytes)))
+    };
+    let mut output = ToolOutput::text(format!("{ext} {kind} attached for this turn only."));
+    output.media = Some(Box::new(attachment));
+    Some(output)
+}
+
+#[derive(Default)]
+pub struct TurnMedia {
+    attachments: HashMap<String, Attachment>,
+    bytes: usize,
+}
+
+impl TurnMedia {
+    pub(crate) fn collect(&mut self, id: &str, output: &mut ToolOutput) {
+        let Some(attachment) = output.media.take() else {
+            return;
+        };
+        let size = attachment.size();
+        if self.bytes + size > BUDGET {
+            *output = ToolOutput::error("Media budget reached. Continue in a new turn.");
+            return;
+        }
+        self.bytes += size;
+        self.attachments.insert(id.to_owned(), *attachment);
+    }
+
+    pub(crate) fn video_tool(&self) -> Option<Arc<dyn Tool>> {
+        let videos: HashMap<_, _> = self
+            .attachments
+            .iter()
+            .filter_map(|(id, attachment)| match attachment {
+                Attachment::Video(data) => Some((id.clone(), data.clone())),
+                _ => None,
+            })
+            .collect();
+        (!videos.is_empty()).then(|| Arc::new(VideoTool(videos)) as Arc<dyn Tool>)
+    }
+
+    pub(super) fn apply(&self, body: &mut Value) {
+        let mut videos = std::collections::HashSet::new();
+        let mut expired = std::collections::HashSet::new();
+        let mut calls = HashMap::new();
+        let mut items = Vec::new();
+        for mut item in body["input"].take().as_array_mut().unwrap().drain(..) {
+            let id = item["call_id"].as_str().unwrap_or_default().to_owned();
+            if item["type"] == "function_call"
+                && item["name"] == VIDEO_TOOL
+                && let Ok(mut call) =
+                    serde_json::from_str::<Value>(item["arguments"].as_str().unwrap_or_default())
+                && let Some(kind @ ("video_read_call" | "video_metadata_call")) =
+                    call["type"].as_str()
+            {
+                if !call["video_id"]
+                    .as_str()
+                    .is_some_and(|v| videos.contains(v))
+                {
+                    expired.insert(id);
+                    continue;
+                }
+                calls.insert(id.clone(), format!("{kind}_output"));
+                call["call_id"] = json!(id);
+                item = call;
+            } else if item["type"] == "function_call_output" {
+                if expired.remove(&id) {
+                    continue;
+                }
+                match self.attachments.get(&id) {
+                    Some(a @ (Attachment::Audio(_) | Attachment::Video(_))) => {
+                        let part = match a {
+                            Attachment::Audio(url) => json!({"type":"input_audio","audio_url":url}),
+                            _ => {
+                                videos.insert(id.clone());
+                                json!({"type":"input_video_reference","execution":"client","video_id":id})
+                            }
+                        };
+                        items.push(item);
+                        item = json!({"role":"user","content":[part]});
+                    }
+                    attachment => {
+                        if let Some(kind) = calls.remove(&id) {
+                            let output = match attachment {
+                                Some(Attachment::Segment(v)) => v.clone(),
+                                _ => item["output"].take(),
+                            };
+                            item = json!({"type":kind,"execution":"client","call_id":id,"output":output});
+                            if kind == "video_read_call_output" {
+                                item["status"] = json!("completed");
+                            }
+                        }
+                    }
+                }
+            }
+            items.push(item);
+        }
+        body["input"] = Value::Array(items);
+        if !videos.is_empty() {
+            body["tools"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"type":"video_read","execution":"client"}));
+        }
+    }
+}
+
+#[test]
+fn replay_sends_audio_and_metadata_but_not_the_original_video() {
+    let mut media = TurnMedia::default();
+    media
+        .attachments
+        .insert("movie".into(), Attachment::Video("private".into()));
+    media.attachments.insert(
+        "song".into(),
+        Attachment::Audio("data:audio/wav;base64,abcd".into()),
+    );
+    media
+        .attachments
+        .insert("meta".into(), Attachment::Segment(json!({"width":320})));
+    let call = json!({"type":"video_metadata_call","execution":"client","call_id":"meta","video_id":"movie"});
+    let mut body = json!({"tools":[],"input":[
+        {"type":"function_call_output","call_id":"song"},
+        {"type":"function_call_output","call_id":"movie"},
+        {"type":"function_call","name":"video_read","call_id":"meta","arguments":call.to_string()},
+        {"type":"function_call_output","call_id":"meta"}
+    ]});
+    let mut expired = body.clone();
+    TurnMedia::default().apply(&mut expired);
+    assert!(!expired.to_string().contains("video_metadata_call"));
+    assert_eq!(expired["input"].as_array().unwrap().len(), 2);
+    media.apply(&mut body);
+    assert!(!body.to_string().contains("private"));
+    assert_eq!(body["tools"][0]["execution"], "client");
+    let input = &body["input"];
+    assert_eq!(input[1]["content"][0]["type"], "input_audio");
+    assert_eq!(input[3]["content"][0]["video_id"], "movie");
+    assert_eq!(input[4], call);
+    assert_eq!(
+        input[5],
+        json!({"type":"video_metadata_call_output","execution":"client","call_id":"meta","output":{"width":320}})
+    );
+}
+
+struct VideoTool(HashMap<String, String>);
+impl Tool for VideoTool {
+    fn name(&self) -> &'static str {
+        VIDEO_TOOL
+    }
+    fn description(&self) -> &'static str {
+        "Inspect a video attached this turn"
+    }
+    fn input_schema(&self) -> Value {
+        json!({})
+    }
+    fn concurrency(&self) -> ToolConcurrency {
+        ToolConcurrency::Barrier
+    }
+    fn workspace_access(&self) -> WorkspaceAccess {
+        WorkspaceAccess::None
+    }
+    fn run(&self, input: Value, ctx: ToolContext) -> ToolFuture {
+        let data = input["video_id"]
+            .as_str()
+            .and_then(|id| self.0.get(id))
+            .cloned();
+        Box::pin(async move {
+            let Some(data) = data else {
+                return ToolOutput::error("Unknown video. Read the file again.");
+            };
+            let decoded = async {
+                let dir = tempfile::tempdir()?;
+                let mut file = tempfile::NamedTempFile::new_in(dir.path())?;
+                file.write_all(&STANDARD.decode(data)?)?;
+                super::video::decode(file.path(), &input, ctx.sandbox.enabled).await
+            }
+            .await;
+            match decoded {
+                Ok(result) => {
+                    let mut output = ToolOutput::text("Video read completed for this turn.");
+                    output.media = Some(Box::new(Attachment::Segment(result)));
+                    output
+                }
+                Err(_) => ToolOutput::error(
+                    "Cannot decode video. Check ffmpeg and ffprobe or request a shorter interval.",
+                ),
+            }
+        })
+    }
+}

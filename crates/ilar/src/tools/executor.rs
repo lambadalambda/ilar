@@ -121,6 +121,8 @@ where
     O: Fn(String, String) + Clone + Send + 'static,
     C: Fn(String, String) + Clone + Send + 'static,
 {
+    // Bound retained results while the rest of a parallel batch is running.
+    let mut media_left = crate::provider::media::BUDGET;
     let call_count = calls.len();
     let mut outcomes: Vec<Option<CallOutcome>> = calls.iter().map(|_| None).collect();
     let mut pending: VecDeque<ToolCall> = calls.into_iter().collect();
@@ -320,7 +322,12 @@ where
 
         tokio::select! {
             maybe = running.next() => {
-                let Some((idx, output, started)) = maybe else { continue };
+                let Some((idx, mut output, started)) = maybe else { continue };
+                if let Some(media)=&output.media {
+                    if let Some(left)=media_left.checked_sub(media.size()) {media_left=left;} else {
+                        output=ToolOutput::error("Media budget reached. Request fewer files or shorter intervals.");
+                    }
+                }
                 if let Some(pos) = running_meta.iter().position(|r| r.idx == idx) {
                     let meta = running_meta.remove(pos);
                     if started {

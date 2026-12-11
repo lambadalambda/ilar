@@ -770,6 +770,7 @@ pub struct ToolContext {
     /// images. Set per turn from the session's own model, so a tool
     /// producing an image never hands one to a model that would drop it.
     pub vision: bool,
+    pub media: bool,
     /// Files this session has shown the model, and what they said at the
     /// time. `edit` refuses to touch anything absent or stale here.
     pub seen_files: SeenFiles,
@@ -982,6 +983,7 @@ impl ToolContext {
             cancel: tokio_util::sync::CancellationToken::new(),
             output_tail: None,
             vision: false,
+            media: false,
             seen_files: SeenFiles::default(),
             spill_dir: None,
             heartbeat: None,
@@ -1106,6 +1108,7 @@ pub struct ToolOutput {
     /// Images the result carries, already within [`MAX_RESULT_IMAGE_BYTES`]:
     /// private so the cap cannot be bypassed by assignment.
     images: Vec<crate::session::ImageContent>,
+    pub(crate) media: Option<Box<crate::provider::media::Attachment>>,
     child_session_id: Option<String>,
     state: Option<crate::session::SessionState>,
     /// Boxed: one tool in the tree ever sets it, and `ToolOutput` is an
@@ -1157,6 +1160,7 @@ impl ToolOutput {
             content: content.into(),
             is_error: false,
             images: Vec::new(),
+            media: None,
             child_session_id: None,
             state: None,
             pending_state_commit: None,
@@ -1182,6 +1186,7 @@ impl ToolOutput {
             content: content.into(),
             is_error: true,
             images: Vec::new(),
+            media: None,
             child_session_id: None,
             state: None,
             pending_state_commit: None,
