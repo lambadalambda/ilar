@@ -119,10 +119,10 @@ impl TurnMedia {
         }
         if !self.omit_audio
             && (detail.contains("input_audio") || detail.contains("audio_too_large"))
-            && self
-                .attachments
-                .values()
-                .any(|a| matches!(a, Attachment::Audio(_)))
+            && self.attachments.values().any(|a| {
+                matches!(a, Attachment::Audio(_))
+                    || matches!(a, Attachment::Segment(s) if s["audio"].is_object())
+            })
         {
             self.omit_audio = true;
             return true;
@@ -152,10 +152,10 @@ impl TurnMedia {
                 _ => None,
             })
             .collect();
-        (!videos.is_empty()).then(|| Arc::new(VideoTool(videos)) as Arc<dyn Tool>)
+        (!videos.is_empty()).then(|| Arc::new(VideoTool(videos, self.omit_audio)) as Arc<dyn Tool>)
     }
 
-    pub(super) fn apply(&self, body: &mut Value, frames_only: bool) {
+    pub(super) fn apply(&self, body: &mut Value, function_mode: bool) {
         let mut videos = std::collections::HashSet::new();
         let mut expired = std::collections::HashSet::new();
         let mut calls = HashMap::new();
@@ -170,7 +170,7 @@ impl TurnMedia {
                 && let Some(kind @ ("video_read_call" | "video_metadata_call")) =
                     call["type"].as_str()
             {
-                if frames_only
+                if function_mode
                     || !call["video_id"]
                         .as_str()
                         .is_some_and(|v| videos.contains(v))
@@ -195,14 +195,19 @@ impl TurnMedia {
                             "The provider rejected video. Continue without it or read still images instead."
                         );
                     }
-                    Some(Attachment::Video(_)) if frames_only => {
+                    Some(Attachment::Video(_)) if function_mode => {
                         videos.insert(id.clone());
                         item["output"] = json!(format!(
-                            "Video attached. Use video_read with video_id {id} for metadata or timestamped frames. No soundtrack on this route."
+                            "Video attached. Use video_read with video_id {id} for metadata or timestamped frames. {}",
+                            if self.omit_audio {
+                                "Audio unavailable."
+                            } else {
+                                "Frames include matching audio when available."
+                            }
                         ));
                     }
-                    Some(Attachment::Segment(segment)) if frames_only => {
-                        item["output"] = frame_output(segment);
+                    Some(Attachment::Segment(segment)) if function_mode => {
+                        item["output"] = frame_output(segment, self.omit_audio);
                     }
                     Some(a @ (Attachment::Audio(_) | Attachment::Video(_))) => {
                         let part = match a {
@@ -233,11 +238,14 @@ impl TurnMedia {
         }
         body["input"] = Value::Array(items);
         if !videos.is_empty() {
-            body["tools"].as_array_mut().unwrap().push(if frames_only {
-                frame_tool()
-            } else {
-                json!({"type":"video_read","execution":"client"})
-            });
+            body["tools"]
+                .as_array_mut()
+                .unwrap()
+                .push(if function_mode {
+                    frame_tool()
+                } else {
+                    json!({"type":"video_read","execution":"client"})
+                });
         }
     }
 }
@@ -245,7 +253,7 @@ impl TurnMedia {
 // ChatGPT rejects the native tool. Use ordinary image results instead.
 fn frame_tool() -> Value {
     json!({"type":"function","name":VIDEO_TOOL,"strict":false,
-    "description":"Read video metadata or sample up to 24 frames per call. No audio. Times in seconds.",
+    "description":"Read video metadata or sample up to 24 frames per call. Times in seconds.",
     "parameters":{"type":"object","required":["video_id","operation"],"properties":{
         "video_id":{"type":"string"},"operation":{"type":"string","enum":["metadata","frames"]},
         "start_seconds":{"type":"number","minimum":0},"end_seconds":{"type":"number","minimum":0},
@@ -253,25 +261,29 @@ fn frame_tool() -> Value {
     }}})
 }
 
-fn frame_output(segment: &Value) -> Value {
-    let Some(frames) = segment["frames"].as_array() else {
-        return if segment.get("audio").is_some() {
-            json!("No soundtrack on this route.")
-        } else {
-            Value::String(segment.to_string())
-        };
-    };
-    Value::Array(
-        frames
-            .iter()
-            .flat_map(|f| {
-                [
-                    json!({"type":"input_text","text":format!("{} s", f["timestamp_seconds"])}),
-                    json!({"type":"input_image","image_url":f["image_url"]}),
-                ]
-            })
-            .collect(),
-    )
+fn frame_output(segment: &Value, omit_audio: bool) -> Value {
+    if segment.get("duration_seconds").is_some() {
+        return Value::String(segment.to_string());
+    }
+    let mut parts: Vec<Value> = segment["frames"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|f| {
+            [
+                json!({"type":"input_text","text":format!("{} s", f["timestamp_seconds"])}),
+                json!({"type":"input_image","image_url":f["image_url"]}),
+            ]
+        })
+        .collect();
+    let audio = &segment["audio"];
+    if !omit_audio && let Some(url) = audio["audio_url"].as_str() {
+        parts.push(
+            json!({"type":"input_text","text":format!("Audio from {} s",audio["start_seconds"])}),
+        );
+        parts.push(json!({"type":"input_audio","audio_url":url}));
+    }
+    Value::Array(parts)
 }
 
 #[test]
@@ -283,9 +295,9 @@ fn video_rejection_removes_the_tool_and_attachment_once() {
     let error = "HTTP 400 Bad Request: Unsupported tool type: video_read";
     assert!(media.recover(error));
     assert!(!media.recover(error));
-    for frames_only in [true, false] {
+    for function_mode in [true, false] {
         let mut body = json!({"tools":[],"input":[{"type":"function_call_output","call_id":"movie","output":"video"}]});
-        media.apply(&mut body, frames_only);
+        media.apply(&mut body, function_mode);
         assert_eq!(body["tools"], json!([]));
         assert_eq!(body["input"].as_array().unwrap().len(), 1);
         assert!(
@@ -306,7 +318,7 @@ fn chatgpt_uses_a_function_and_timestamped_images() {
     media.attachments.insert(
         "segment".into(),
         Attachment::Segment(
-            json!({"frames":[{"timestamp_seconds":2.5,"image_url":"data:image/jpeg;base64,abcd"}]}),
+            json!({"frames":[{"timestamp_seconds":2.5,"image_url":"data:image/jpeg;base64,abcd"}],"audio":{"start_seconds":2.5,"audio_url":"data:audio/wav;base64,abcd"}}),
         ),
     );
     let mut body = json!({"tools":[],"input":[
@@ -320,6 +332,12 @@ fn chatgpt_uses_a_function_and_timestamped_images() {
     let parts = &body["input"][2]["output"];
     assert_eq!(parts[0]["text"], "2.5 s");
     assert_eq!(parts[1]["type"], "input_image");
+    assert_eq!(parts[3]["type"], "input_audio");
+    assert!(media.recover("HTTP 400 Bad Request: invalid input_audio"));
+    let mut retry =
+        json!({"tools":[],"input":[{"type":"function_call_output","call_id":"segment"}]});
+    media.apply(&mut retry, true);
+    assert_eq!(retry["input"][0]["output"].as_array().unwrap().len(), 2);
 }
 
 #[test]
@@ -359,7 +377,7 @@ fn replay_sends_audio_and_metadata_but_not_the_original_video() {
     );
 }
 
-struct VideoTool(HashMap<String, String>);
+struct VideoTool(HashMap<String, String>, bool);
 impl Tool for VideoTool {
     fn name(&self) -> &'static str {
         VIDEO_TOOL
@@ -377,6 +395,7 @@ impl Tool for VideoTool {
         WorkspaceAccess::None
     }
     fn run(&self, mut input: Value, ctx: ToolContext) -> ToolFuture {
+        let soundtrack = !self.1 && input["operation"] == "frames";
         match input["operation"].as_str() {
             Some("metadata") => input["type"] = json!("video_metadata_call"),
             Some("frames") => {
@@ -388,7 +407,11 @@ impl Tool for VideoTool {
                 }
                 input["type"] = json!("video_read_call");
                 input["end_seconds"] = json!(end);
-                input["modalities"] = json!(["frames"]);
+                input["modalities"] = if soundtrack {
+                    json!(["frames", "audio"])
+                } else {
+                    json!(["frames"])
+                };
                 input["frames"] = json!({"fps":fps});
             }
             _ => {}
@@ -405,7 +428,13 @@ impl Tool for VideoTool {
                 let dir = tempfile::tempdir()?;
                 let mut file = tempfile::NamedTempFile::new_in(dir.path())?;
                 file.write_all(&STANDARD.decode(data)?)?;
-                super::video::decode(file.path(), &input, ctx.sandbox.enabled).await
+                let result = super::video::decode(file.path(), &input, ctx.sandbox.enabled).await;
+                if soundtrack && result.is_err() {
+                    // The sound track can end before the last frame.
+                    input["modalities"] = json!(["frames"]);
+                    return super::video::decode(file.path(), &input, ctx.sandbox.enabled).await;
+                }
+                result
             }
             .await;
             match decoded {
