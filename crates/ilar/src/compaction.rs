@@ -21,15 +21,10 @@ use tokio_util::sync::CancellationToken;
 /// Everything before it stays byte-identical to the turn's own request,
 /// so the provider serves the conversation from its prompt cache and the
 /// compaction pays for the instruction alone.
-const SUMMARIZATION_INSTRUCTION: &str = "Stop working on the task — for this one turn \
-only: you are performing a context checkpoint, and the task itself resumes immediately \
-afterwards. Everything above is about to be replaced by what you write now. The \
-next turn sees your system prompt, your tools, and this summary — nothing else — so write \
-the handover you would want to receive. Do not continue the conversation, do not answer any \
-question in it, do not call any tool, and output nothing but the summary.
+const SUMMARIZATION_INSTRUCTION: &str = "Summarize this conversation so the next turn can \
+continue the work from your summary. Use the conversation alone, without tool calls.
 
-Write it as this exact Markdown structure, keeping the section order and every heading even \
-when a section is empty.
+Return only the Markdown summary. Use short bullets and keep all headings in this order.
 
 ## Objective
 - [what the user is trying to accomplish, in their words where it matters]
@@ -77,16 +72,8 @@ invites repeating a rejected approach.
 - Mark each constraint with where it came from: the user's own words, verbatim; a project \
 rule or an outside fact; or a rule you chose for yourself, which the next summary may drop \
 once it no longer applies.
-- The summary is a handover, not a sign-off: its reader picks the task straight back up. \
-Never tell them to stop, wait, or seek confirmation the conversation did not ask for — if \
-work remains, Next Move is what they do first.
-- Nothing here is lost, only out of sight: the whole conversation stays searchable with the \
-history tool, which also lists every instruction the user gave and reads around any event. \
-The todo tool, called with no arguments, returns the current plan, and the service tool's \
-status action, called with no name, lists what is still running. Summarize with that in \
-mind — record what matters and where to look, rather than trying to preserve everything.
-- Terse bullets, not prose.
-- Do not mention summarizing, compaction, or context limits.";
+- Focus on what the next turn needs. The history tool can search the full conversation, \
+the todo tool shows the current plan, and service status lists running services.";
 
 /// Appended when the conversation already carries a summary. ilar keeps
 /// only the newest one in view, so anything this summary leaves out
@@ -1027,10 +1014,7 @@ mod tests {
         assert_eq!(messages.len(), transcript.len() + 1);
         assert_eq!(&messages[..transcript.len()], &transcript[..]);
         let instruction = text_of(messages.last().unwrap());
-        assert!(
-            instruction.contains("Stop working on the task"),
-            "{instruction}"
-        );
+        assert!(instruction.contains("## Next Move"), "{instruction}");
         assert!(instruction.contains("## Objective"), "{instruction}");
         // The handover has to say the archive exists, or the model
         // guesses instead of looking things up.
@@ -1041,23 +1025,13 @@ mod tests {
         assert!(!instruction.contains("replaced by yours"), "{instruction}");
     }
 
-    /// A summarizer once carried "stop working" into the handover and
-    /// the next turn obeyed it. The stop must be scoped to the
-    /// checkpoint turn, and the summary must never retire its reader.
+    /// A previous summary passed a stop instruction on to the next turn.
     #[test]
-    fn the_stop_is_scoped_to_the_checkpoint_not_the_task() {
-        let transcript = vec![user_text("build the thing")];
-
-        let instruction = text_of(summarizer_messages(&transcript, &[]).last().unwrap());
-
-        assert!(
-            instruction.contains("the task itself resumes immediately"),
-            "{instruction}"
-        );
-        assert!(
-            instruction.contains("Never tell them to stop"),
-            "{instruction}"
-        );
+    fn handover_does_not_ask_the_model_to_stop_or_hide_compaction() {
+        let instruction = text_of(&summary_instruction(&[user_text("build the thing")], &[]));
+        let lower = instruction.to_lowercase();
+        assert!(!lower.contains("stop working"));
+        assert!(!lower.contains("do not mention"));
     }
 
     #[test]

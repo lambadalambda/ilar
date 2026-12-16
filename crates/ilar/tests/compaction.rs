@@ -447,7 +447,7 @@ async fn oversize_transcript_triggers_compaction() {
     assert_eq!(first.cache_key, requests[1].cache_key);
     let instruction = format!("{:?}", first.messages.last().unwrap());
     assert!(
-        instruction.contains("Stop working on the task") && instruction.contains("## Objective"),
+        instruction.contains("## Next Move") && instruction.contains("## Objective"),
         "compaction instruction missing: {instruction}"
     );
     assert_eq!(requests[1].model, "openai/gpt-5.2");
@@ -920,7 +920,7 @@ async fn context_growing_between_steps_compacts_without_a_new_user_message() {
     // serves it from its prompt cache.
     let instruction = format!("{:?}", requests[1].messages.last().unwrap());
     assert!(
-        instruction.contains("Stop working on the task"),
+        instruction.contains("## Next Move"),
         "second call was not a compaction: {instruction}"
     );
     assert_eq!(requests[1].system_prompt, requests[2].system_prompt);
