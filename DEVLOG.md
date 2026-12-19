@@ -1,5 +1,12 @@
 # DEVLOG
 
+## Endpoint capability hints (2026-12-19)
+
+Lemonade can omit `reasoning` and `tool-calling` even when both work.
+The models tool shows the hints but does not use them to select a protocol
+or an effort level. Set `reasoning` and `tool_calling` in `[endpoints.*]`
+or `[models.*]` to give explicit values.
+
 ## OpenRouter goes on the Responses wire (2026-12-09)
 
 Muse Ember 1.1 Free is on OpenRouter but not on Zen or Go (Zen's

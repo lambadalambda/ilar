@@ -20,6 +20,9 @@ pub struct ModelInfo {
     pub(crate) message_phase: bool,
     /// Accepts image input.
     pub(crate) vision: bool,
+    /// Capability hints only. These do not select a wire protocol.
+    pub reasoning: Option<bool>,
+    pub tool_calling: Option<bool>,
     /// Effort ladder this model exposes; empty when it has none. Carried
     /// per row so a new id cannot inherit another one's ladder by
     /// spelling.
@@ -995,6 +998,8 @@ impl ModelInfo {
             reasoning_summaries: false,
             message_phase: false,
             vision: false,
+            reasoning: None,
+            tool_calling: None,
             variants: NO_VARIANTS,
             access,
             origin: None,
@@ -2366,6 +2371,8 @@ pub(crate) struct RuntimeModel {
     pub context_limit: u64,
     pub output_limit: u64,
     pub vision: bool,
+    pub reasoning: Option<bool>,
+    pub tool_calling: Option<bool>,
     /// `host:port` of the endpoint, shown where a price would be.
     pub origin: String,
 }
@@ -2416,6 +2423,8 @@ pub(crate) fn register_runtime(models: &[RuntimeModel]) -> Vec<&'static ModelInf
                 reasoning_summaries: false,
                 message_phase: false,
                 vision: model.vision,
+                reasoning: model.reasoning,
+                tool_calling: model.tool_calling,
                 variants: NO_VARIANTS,
                 access: ModelAccess::Custom,
                 origin: Some(String::leak(model.origin.clone())),
@@ -2436,6 +2445,8 @@ fn same_row(row: &ModelInfo, model: &RuntimeModel) -> bool {
         && row.context_limit == model.context_limit
         && row.output_limit == model.output_limit
         && row.vision == model.vision
+        && row.reasoning == model.reasoning
+        && row.tool_calling == model.tool_calling
         && row.origin == Some(model.origin.as_str())
 }
 

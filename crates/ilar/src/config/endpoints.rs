@@ -43,6 +43,9 @@ pub struct Endpoint {
     /// label does).
     #[serde(default)]
     pub vision: bool,
+    /// Override listing hints. An absent label means unknown.
+    pub reasoning: Option<bool>,
+    pub tool_calling: Option<bool>,
     /// How much of a model's thinking goes back to it — `all`, `turn`
     /// or `off`; `[general]`'s setting when unstated. `off` is for a
     /// server that streams reasoning and refuses it as input.
@@ -136,7 +139,17 @@ pub(crate) fn discovered_rows(
             .as_ref()
             .map(|labels| labels.iter().any(|label| label == "vision"))
             .unwrap_or(endpoint.vision);
+        let hint = |label: &str| {
+            model
+                .labels
+                .as_ref()?
+                .iter()
+                .any(|v| v == label)
+                .then_some(true)
+        };
         rows.push(RuntimeModel {
+            reasoning: endpoint.reasoning.or_else(|| hint("reasoning")),
+            tool_calling: endpoint.tool_calling.or_else(|| hint("tool-calling")),
             provider: name.to_string(),
             id: model.id.clone(),
             name: model.id,
@@ -260,10 +273,35 @@ mod tests {
             context: Some(65_536),
             output: None,
             vision: false,
+            reasoning: None,
+            tool_calling: None,
             replay_thinking: None,
             models: None,
             options: None,
         }
+    }
+
+    #[test]
+    fn capability_hints_are_optional_and_config_wins() {
+        let listing = r#"{"data":[{"id":"nano","labels":["chat","reasoning","tool-calling"]}]}"#;
+        let show = |ep: &Endpoint, listing: &str| {
+            let models = discovered_rows("hints", ep, listing).unwrap();
+            let rows = crate::model::register_runtime(&models);
+            crate::tools::models::listing_json(&rows)[0].clone()
+        };
+        assert_eq!(
+            show(&endpoint(), listing)["capabilities"],
+            serde_json::json!({"reasoning":true,"tool_calling":true})
+        );
+        for listing in [
+            r#"{"data":[{"id":"nano","labels":["chat"]}]}"#,
+            r#"{"data":[{"id":"nano"}]}"#,
+        ] {
+            assert!(show(&endpoint(), listing).get("capabilities").is_none());
+        }
+        let ep: Endpoint =
+            serde_json::from_str(r#"{"base_url":"http://localhost","reasoning":false}"#).unwrap();
+        assert_eq!(show(&ep, listing)["capabilities"]["reasoning"], false);
     }
 
     const LEMONADE: &str = r#"{"object":"list","data":[

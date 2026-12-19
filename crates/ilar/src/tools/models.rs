@@ -46,13 +46,23 @@ fn variant_ids(model: &crate::model::ModelInfo) -> Vec<&'static str> {
 
 fn describe(model: &crate::model::ModelInfo) -> String {
     let variants = variant_ids(model);
+    let tools = match model.tool_calling {
+        Some(true) => " · tool-calling",
+        Some(false) => " · no tool-calling",
+        None => "",
+    };
     let reasoning = if variants.is_empty() {
-        String::new()
+        match model.reasoning {
+            Some(true) => " · reasoning",
+            Some(false) => " · no reasoning",
+            None => "",
+        }
+        .to_string()
     } else {
         format!(" · reasoning: {}", variants.join("/"))
     };
     format!(
-        "{} · ctx {} · {}{reasoning}",
+        "{} · ctx {} · {}{reasoning}{tools}",
         model.full_id(),
         context_label(model.context_limit),
         pricing_label(model)
@@ -76,13 +86,20 @@ pub fn listing_json(models: &[&crate::model::ModelInfo]) -> serde_json::Value {
     models
         .iter()
         .map(|model| {
-            serde_json::json!({
+            let mut row = serde_json::json!({
                 "id": model.full_id(),
                 "name": model.name,
                 "context": model.context_limit,
                 "pricing": pricing_label(model),
                 "reasoning": variant_ids(model),
-            })
+            });
+            if let Some(value) = model.reasoning {
+                row["capabilities"]["reasoning"] = value.into();
+            }
+            if let Some(value) = model.tool_calling {
+                row["capabilities"]["tool_calling"] = value.into();
+            }
+            row
         })
         .collect()
 }
@@ -195,6 +212,8 @@ mod tests {
             context_limit: 32_768,
             output_limit: 8_192,
             vision: false,
+            reasoning: None,
+            tool_calling: None,
             origin: "localhost:8080".into(),
         }]);
         assert_eq!(

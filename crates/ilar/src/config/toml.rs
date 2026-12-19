@@ -87,6 +87,8 @@ pub struct CustomModel {
     /// Whether the model accepts image input.
     #[serde(default)]
     pub vision: bool,
+    pub reasoning: Option<bool>,
+    pub tool_calling: Option<bool>,
     /// How much of the model's thinking goes back to it — `all`,
     /// `turn` or `off`; `[general]`'s setting when unstated. `off` is
     /// for a server that streams reasoning and refuses it as input.
@@ -121,6 +123,8 @@ impl CustomModel {
                 .output
                 .unwrap_or(self.context / DEFAULT_OUTPUT_FRACTION),
             vision: self.vision,
+            reasoning: self.reasoning,
+            tool_calling: self.tool_calling,
             origin: endpoint_origin(&self.base_url),
         }
     }
