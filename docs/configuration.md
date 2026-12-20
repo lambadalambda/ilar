@@ -417,6 +417,7 @@ by the `models` tool.
 | `vision` | no | `false` | Whether the model accepts images. When false, images in the session are replaced with `[image omitted: this model cannot view images]` rather than refused. |
 | `replay_thinking` | no | `[general]`'s, else `all` | How much of the model's thinking goes back to it: `all`, `turn` or `off` (see [thinking on the wire](#thinking-on-the-wire)). `off` is for a server that streams reasoning but refuses the field as input. |
 | `display_name` | no | the section name | Name shown in the picker and the models tool. |
+| `reasoning_efforts` | no | `[]` | Accepted `reasoning_effort` values in picker order. Reserve `default` for ilar. |
 | `options` | no | none | A table of extra body fields merged into every request to this model. |
 
 `options` is passed through as typed — `temperature = 0.7` arrives as the number
@@ -472,11 +473,23 @@ Then select either one:
 model = "custom/qwen"
 ```
 
+### Reasoning effort for custom models
+
+If the endpoint accepts `reasoning_effort`, list its values in picker order:
+
+```toml
+[models.local]
+base_url = "http://localhost:8080/v1"
+context = 32768
+reasoning_efforts = ["low", "medium", "high"]
+```
+
+The picker, `general.reasoning` and agents use these values. A selection
+overrides `options.reasoning_effort`. The `default` selection keeps that
+option or leaves the field out if unset. Without a list, only `default` is available.
+
 ### What custom models do not get
 
-- **No reasoning variants.** `general.reasoning` and an agent's reasoning input
-  are rejected for a `custom/*` model: ilar has no ladder for an endpoint it
-  knows nothing about, and the vocabulary is per-model.
 - **No pricing.** Usage is reported in tokens; there is no cost line, because
   there is no price list for your own server. The `models` tool prints the
   endpoint's host where a cataloged model prints its rate — `custom/qwen · ctx

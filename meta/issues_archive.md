@@ -1,5 +1,7 @@
 # Completed issues
 
+- [x] [Custom model reasoning efforts](issues/custom-reasoning-efforts.md)
+
 - [x] [Use video through ChatGPT sign-in](issues/chatgpt-video.md)
 - [x] [Read audio and video with Astra 6.3](issues/astra-media.md)
 

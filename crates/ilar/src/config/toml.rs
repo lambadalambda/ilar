@@ -88,6 +88,8 @@ pub struct CustomModel {
     #[serde(default)]
     pub vision: bool,
     pub reasoning: Option<bool>,
+    #[serde(default)]
+    pub reasoning_efforts: Vec<String>,
     pub tool_calling: Option<bool>,
     /// How much of the model's thinking goes back to it — `all`,
     /// `turn` or `off`; `[general]`'s setting when unstated. `off` is
@@ -123,7 +125,10 @@ impl CustomModel {
                 .output
                 .unwrap_or(self.context / DEFAULT_OUTPUT_FRACTION),
             vision: self.vision,
-            reasoning: self.reasoning,
+            reasoning: self
+                .reasoning
+                .or((!self.reasoning_efforts.is_empty()).then_some(true)),
+            reasoning_efforts: self.reasoning_efforts.clone(),
             tool_calling: self.tool_calling,
             origin: endpoint_origin(&self.base_url),
         }
@@ -1967,6 +1972,16 @@ fn validate_models(
             anyhow::ensure!(
                 output < entry.context,
                 "{}: models.{name}.output must be below its context",
+                origin.display()
+            );
+        }
+        for (i, effort) in entry.reasoning_efforts.iter().enumerate() {
+            anyhow::ensure!(
+                !effort.is_empty()
+                    && !effort.contains(char::is_whitespace)
+                    && effort != "default"
+                    && !entry.reasoning_efforts[..i].contains(effort),
+                "{}: models.{name}.reasoning_efforts must contain unique, nonempty names without whitespace; 'default' is reserved",
                 origin.display()
             );
         }

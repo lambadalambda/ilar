@@ -509,6 +509,51 @@ fn public_section_types_retain_deserialization_defaults() {
 }
 
 #[test]
+fn custom_reasoning_efforts_drive_selection_and_chat_options() {
+    let (_guard, user) = tempdir();
+    write(
+        &user.join("ilar.toml"),
+        r#"
+[general]
+model = "custom/efforts"
+reasoning = "deep"
+[models.efforts]
+base_url = "http://localhost:8080/v1"
+context = 32768
+reasoning_efforts = ["quick", "deep"]
+"#,
+    );
+    let config = Loader::no_env().config_dir(user).resolve().unwrap();
+    let id = &config.general.model;
+    let model = ilar::model::find(id).unwrap();
+    assert!(model.variants().iter().map(|v| v.id).eq(["quick", "deep"]));
+    assert_eq!(
+        ilar::model::variant_options(id, config.general.reasoning.as_deref()).unwrap(),
+        serde_json::json!({"reasoning_effort": "deep"})
+    );
+    assert!(ilar::model::variant_options(id, Some("high")).is_err());
+}
+
+#[test]
+fn custom_efforts_reject_ambiguous_choices() {
+    let (_guard, user) = tempdir();
+    for list in ["['default']", "['low', 'low']", "[' ']"] {
+        write(
+            &user.join("ilar.toml"),
+            &format!(
+                "[models.bad]\nbase_url='http://localhost'\ncontext=8192\nreasoning_efforts={list}"
+            ),
+        );
+        let err = Loader::no_env()
+            .config_dir(user.clone())
+            .resolve()
+            .err()
+            .unwrap();
+        assert!(format!("{err:#}").contains("models.bad.reasoning_efforts"));
+    }
+}
+
+#[test]
 fn project_config_overrides_user_config() {
     let (_gu, user) = tempdir();
     write(

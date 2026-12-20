@@ -213,6 +213,7 @@ mod tests {
             output_limit: 8_192,
             vision: false,
             reasoning: None,
+            reasoning_efforts: Vec::new(),
             tool_calling: None,
             origin: "localhost:8080".into(),
         }]);

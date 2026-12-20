@@ -149,6 +149,7 @@ pub(crate) fn discovered_rows(
         };
         rows.push(RuntimeModel {
             reasoning: endpoint.reasoning.or_else(|| hint("reasoning")),
+            reasoning_efforts: Vec::new(),
             tool_calling: endpoint.tool_calling.or_else(|| hint("tool-calling")),
             provider: name.to_string(),
             id: model.id.clone(),

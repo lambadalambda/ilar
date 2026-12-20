@@ -2372,6 +2372,7 @@ pub(crate) struct RuntimeModel {
     pub output_limit: u64,
     pub vision: bool,
     pub reasoning: Option<bool>,
+    pub reasoning_efforts: Vec<String>,
     pub tool_calling: Option<bool>,
     /// `host:port` of the endpoint, shown where a price would be.
     pub origin: String,
@@ -2425,7 +2426,15 @@ pub(crate) fn register_runtime(models: &[RuntimeModel]) -> Vec<&'static ModelInf
                 vision: model.vision,
                 reasoning: model.reasoning,
                 tool_calling: model.tool_calling,
-                variants: NO_VARIANTS,
+                variants: model
+                    .reasoning_efforts
+                    .iter()
+                    .map(|effort| {
+                        let id = effort.clone().leak();
+                        ModelVariant { id, name: id }
+                    })
+                    .collect::<Vec<_>>()
+                    .leak(),
                 access: ModelAccess::Custom,
                 origin: Some(String::leak(model.origin.clone())),
             }));
@@ -2446,6 +2455,11 @@ fn same_row(row: &ModelInfo, model: &RuntimeModel) -> bool {
         && row.output_limit == model.output_limit
         && row.vision == model.vision
         && row.reasoning == model.reasoning
+        && row
+            .variants
+            .iter()
+            .map(|v| v.id)
+            .eq(model.reasoning_efforts.iter().map(String::as_str))
         && row.tool_calling == model.tool_calling
         && row.origin == Some(model.origin.as_str())
 }
@@ -2637,10 +2651,7 @@ pub fn variant_options(full_id: &str, variant: Option<&str>) -> anyhow::Result<s
             "generationConfig": {"thinkingConfig": {"thinkingLevel": variant.to_ascii_uppercase()}},
         })),
         ModelAccess::Anthropic => Ok(serde_json::json!({"output_config": {"effort": variant}})),
-        ModelAccess::Custom => anyhow::bail!(
-            "provider {} does not support reasoning variants",
-            model.provider
-        ),
+        ModelAccess::Custom => Ok(serde_json::json!({"reasoning_effort": variant})),
     }
 }
 
